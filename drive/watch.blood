@@ -1,0 +1,137 @@
+/// Keeps an eye on one window after the assistant has answered, and tells the app when something happened there.
+namespace blood_drive
+
+pub struct Watched {
+    pub window: u64
+    /// The part to compare, counted from the window's corner.
+    pub part: Option<Rect>
+    pub minutes: u64
+}
+
+pub enum WatchCue {
+    Start { watched: Watched }
+    Stop
+    Quit
+}
+
+pub const MOST_MINUTES: u64 = 240
+pub const USUAL_MINUTES: u64 = 60
+priv const GLANCE_NS: u64 = 1_500_000_000
+/// A blinking text cursor changes fewer pixels than this.
+priv const FEWEST_PIXELS: u64 = 120
+priv const CALM_MS: u64 = 4_000
+priv const SHORTEST_GAP_MS: u64 = 10_000
+priv const BUSY_GAP_MS: u64 = 60_000
+
+/// Decides when a change is worth a look. Each look costs the person a request.
+pub struct Watchful {
+    /// When the picture last moved.
+    pub stirred: u64
+    /// When the assistant was last told, or when the watch began.
+    pub told: u64
+}
+
+/// `moving` compares with the last glance, and `changed` with what the assistant saw last.
+pub fn Watchful.notice(mut w: Watchful, now: u64, moving: bool, changed: bool) -> bool {
+    if moving { w.stirred = now }
+    let settled: bool = now >= w.stirred + CALM_MS && now >= w.told + SHORTEST_GAP_MS
+    if !changed || !(settled || now >= w.told + BUSY_GAP_MS) { return false }
+    w.told = now
+    true
+}
+
+pub fn differs(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return true }
+    let changed: u64 = 0
+    let i: u64 = 0
+    while i + 3 < a.len() {
+        for c in 0..3 {
+            let gap: i32 = a[i + c].to_i32() - b[i + c].to_i32()
+            if gap > 40 || gap < -40 {
+                changed += 1
+                break
+            }
+        }
+        if changed >= FEWEST_PIXELS { return true }
+        i += 4
+    }
+    false
+}
+
+/// The watched pixels, also when another window covers them.
+pub fn Watched.picture(w: Watched) -> (Vec<u8>, Rect) needs { Win } fails { Failed } {
+    if is_protected(app_of(w.window)) { fail Failed { why: "that window is protected" } }
+    let (pixels, whole): (Vec<u8>, Rect) = snapshot(w.window)?
+    let .Some(part) = w.part else { return (pixels, whole) }
+    let cut: Rect = part.intersect(whole)
+    if cut.is_empty() { fail Failed { why: "the watched part is no longer inside its window" } }
+    (crop(pixels, whole, cut), cut)
+}
+
+/// Tells the app, through its tray window, whether a watch is on.
+pub fn show_watch(on: bool) needs { Win } {
+    let window: u64 = Win.find_window(0, std.sys.utf8_to_utf16_nul("Blood Drive tray"))
+    if window != 0 { let _ = Win.set_property(window, std.sys.utf8_to_utf16_nul("BloodDriveWatch"), if on { 1 } else { 0 }) }
+}
+
+priv fn call_back() needs { Win } {
+    let window: u64 = Win.find_window(0, std.sys.utf8_to_utf16_nul("Blood Drive tray"))
+    let name: Vec<u16> = std.sys.utf8_to_utf16_nul("BloodDriveSeen")
+    if window != 0 { let _ = Win.set_property(window, name, Win.get_property(window, name) + 1) }
+}
+
+/// Runs beside the server. `ended` gets the reason when a watch stops by itself.
+pub fn run_watch(cues: std.sync.Channel<WatchCue>, ended: std.sync.Channel<str>) needs { Win } {
+    let now: Option<Watched> = .None
+    let watchful = Watchful { stirred: 0, told: 0 }
+    let until: u64 = 0
+    let last: Vec<u8> = []
+    let known: Vec<u8> = []
+    loop {
+        match cues.recv_timeout(GLANCE_NS) {
+            .Ok(cue) => match move cue {
+                .Quit => {
+                    if now is .Some(_) { show_watch(false) }
+                    return
+                }
+                .Stop => {
+                    now = .None
+                    show_watch(false)
+                }
+                .Start { watched } => {
+                    let tick: u64 = Win.tick()
+                    until = tick + watched.minutes * 60_000
+                    watchful = Watchful { stirred: tick, told: tick }
+                    last = match (try watched.picture()) {
+                        .Ok(p) => p.0.clone(),
+                        .Err(_) => [],
+                    }
+                    known = last.clone()
+                    now = .Some(move watched)
+                    show_watch(true)
+                }
+            },
+            .Err(_) => (),
+        }
+        let over: str = ""
+        if now is .Some(w) {
+            let tick: u64 = Win.tick()
+            if Win.is_window(w.window) == 0 { over = "the window was closed" } else if tick >= until { over = "the time is up" } else if Win.is_minimized(w.window) == 0 {
+                if (try w.picture()) is .Ok(p) {
+                    let seen: Vec<u8> = p.0.clone()
+                    if watchful.notice(tick, differs(last, seen), differs(known, seen)) {
+                        known = seen.clone()
+                        call_back()
+                    }
+                    last = move seen
+                }
+            }
+        }
+        if !over.is_empty() {
+            now = .None
+            let _ = ended.try_send(over)
+            show_watch(false)
+            call_back()
+        }
+    }
+}

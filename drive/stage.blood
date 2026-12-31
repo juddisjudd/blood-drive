@@ -42,7 +42,31 @@ pub enum Answer {
 pub struct Lines {
     pub show: std.sync.Channel<Cue>
     pub answers: std.sync.Channel<Answer>
+    pub watch: std.sync.Channel<WatchCue>
+    /// Why the last watch stopped by itself.
+    pub ended: std.sync.Channel<str>
+    pub press: std.sync.Channel<PressCue>
+    pub pressed: std.sync.Channel<bool>
 }
+
+priv const PRESS_NS: u64 = 1_200_000_000
+
+/// Presses a control without the mouse. `stuck` is set while an app has not returned from the last press.
+pub fn Lines.try_press(l: Lines, at: Point, target: Target, mut stuck: bool) -> bool {
+    if stuck && l.pressed.try_recv() is .Err(_) { return false }
+    stuck = false
+    let _ = l.press.try_send(.Press { at, target: target.clone() })
+    match l.pressed.recv_timeout(PRESS_NS) {
+        .Ok(worked) => worked,
+        .Err(_) => {
+            // The app was told, and is probably showing a dialog now.
+            stuck = true
+            true
+        }
+    }
+}
+
+pub fn Lines.watch_cue(l: Lines, move c: WatchCue) { let _ = l.watch.try_send(move c) }
 
 pub fn Lines.tell(l: Lines, move s: Cue) { let _ = l.show.try_send(move s) }
 

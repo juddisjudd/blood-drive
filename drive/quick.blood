@@ -1,0 +1,54 @@
+/// Short commands that need no assistant, such as "scroll down". Anything unclear is left to the assistant.
+namespace blood_drive
+
+@derive(Eq, Show)
+pub enum Quick {
+    Scroll { notches: i32 }
+    /// `where_` says which apps the keys are known to work in.
+    Keys { keys: str, times: u64, where_: Where }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Where { Browser, BrowserOrFiles, Nowhere }
+
+priv fn keys(keys: str, times: u64, where_: Where) -> Option<Quick> { .Some(Quick.Keys { keys: keys.clone(), times, where_ }) }
+
+pub fn quick_named(name: str) -> Option<Quick> {
+    match name {
+        "scroll-down" => .Some(Quick.Scroll { notches: 6 }),
+        "scroll-up" => .Some(Quick.Scroll { notches: -6 }),
+        "scroll-down-little" => .Some(Quick.Scroll { notches: 2 }),
+        "scroll-up-little" => .Some(Quick.Scroll { notches: -2 }),
+        "top" => keys("ctrl+home", 1, .Browser),
+        "bottom" => keys("ctrl+end", 1, .Browser),
+        "back" => keys("alt+left", 1, .BrowserOrFiles),
+        "forward" => keys("alt+right", 1, .BrowserOrFiles),
+        "new-tab" => keys("ctrl+t", 1, .Browser),
+        "next-tab" => keys("ctrl+tab", 1, .Browser),
+        "previous-tab" => keys("ctrl+shift+tab", 1, .Browser),
+        "reopen-tab" => keys("ctrl+shift+t", 1, .Browser),
+        "zoom-in" => keys("ctrl+plus", 1, .Browser),
+        "zoom-out" => keys("ctrl+minus", 1, .Browser),
+        "zoom-reset" => keys("ctrl+0", 1, .Browser),
+        "volume-up" => keys("volumeup", 4, .Nowhere),
+        "volume-down" => keys("volumedown", 4, .Nowhere),
+        _ => .None,
+    }
+}
+
+pub fn Where.allows(w: Where, app: str) -> bool {
+    match w {
+        .Nowhere => true,
+        .Browser => is_browser(app),
+        .BrowserOrFiles => is_browser(app) || std.text.ascii_lower_str(app) == "explorer.exe",
+    }
+}
+
+/// The Start menu app with exactly this name.
+pub fn app_named(apps: Vec<App>, wanted: str) -> Option<u64> {
+    let want: str = std.text.ascii_lower_str(wanted.trim())
+    for i in 0..apps.len() {
+        if !apps[i].id.is_empty() && std.text.ascii_lower_str(apps[i].name) == want { return .Some(i) }
+    }
+    .None
+}

@@ -9,6 +9,8 @@ pub shareable extern service Com {
     @indirect fn put_i32(fp: u64, this: u64, value: i32) -> i32
     @indirect fn bind(fp: u64, this: u64, context: u64, @ptr handler: [u8], @ptr interface: [u8], mut out: u64) -> i32
     @indirect fn next(fp: u64, this: u64, count: u32, mut item: u64, mut got: u32) -> i32
+    @indirect fn pattern(fp: u64, this: u64, kind: i32, @ptr interface: [u8], mut out: u64) -> i32
+    @indirect fn go(fp: u64, this: u64) -> i32
     @indirect fn item(fp: u64, this: u64, index: i32, mut out: u64) -> i32
     @indirect fn cached_from(fp: u64, this: u64, cache: u64, mut out: u64) -> i32
     @indirect fn cached_from_value(fp: u64, this: u64, value: u64, cache: u64, mut out: u64) -> i32
@@ -40,6 +42,8 @@ priv const ROOT_CONTROL_VIEW: u64 = 18
 priv const ROOT_NEW_CACHE: u64 = 20
 priv const CACHE_ADD_PROPERTY: u64 = 3
 priv const ELEMENT_FIND_ALL: u64 = 8
+priv const ELEMENT_PATTERN: u64 = 14
+priv const PATTERN_GO: u64 = 3
 priv const ELEMENT_KIND: u64 = 53
 priv const ELEMENT_NAME: u64 = 55
 priv const ELEMENT_ENABLED: u64 = 60
@@ -55,6 +59,11 @@ priv const CLASS_AUTOMATION: [u8; 16] = [
 priv const INTERFACE_AUTOMATION: [u8; 16] = [
     0x7D, 0xE5, 0xCB, 0x30, 0xD0, 0xD9, 0x2A, 0x45, 0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE,
 ]
+priv const INVOKE: [u8; 16] = [0xBE, 0x7F, 0x37, 0xFB, 0xA6, 0x8E, 0xD5, 0x46, 0x9C, 0x73, 0x64, 0x99, 0x64, 0x2D, 0x30, 0x59]
+priv const TOGGLE: [u8; 16] = [0x58, 0x80, 0xCF, 0x94, 0x8D, 0x9B, 0xB9, 0x4A, 0x8B, 0xFD, 0x4C, 0xD0, 0xA3, 0x3C, 0x8C, 0x70]
+priv const SELECT: [u8; 16] = [0x6A, 0xA6, 0xEF, 0xA8, 0xDA, 0x0F, 0x1A, 0x42, 0x91, 0x94, 0x38, 0x02, 0x1F, 0x35, 0x78, 0xEA]
+/// Windows gave up waiting for the app, which had already been told.
+priv const TOO_SLOW: i32 = -2146233083
 priv const CACHED_PROPERTIES: [i32; 6] = [30001, 30003, 30005, 30010, 30019, 30022]
 
 priv const MAX_NAME_UNITS: u64 = 300
@@ -125,6 +134,54 @@ pub fn Reader.at(r: Reader, p: Point) -> Option<Control> needs { Win, Com, std.U
     if element == 0 { return .None }
     defer { drop_object(element) }
     .Some(read_control(element))
+}
+
+/// Presses the control at `p` without the mouse, if it still is `t` and can be pressed that way.
+pub fn Reader.press(r: Reader, p: Point, t: Target) -> bool needs { Win, Com, std.Unsafe } {
+    if r.root == 0 || !t.known { return false }
+    let ways: Vec<(i32, [u8; 16])> = match t.kind {
+        KIND_BUTTON => [(10000, INVOKE), (10015, TOGGLE)],
+        50002 => [(10015, TOGGLE)],
+        50005 | 50011 => [(10000, INVOKE)],
+        50013 | 50019 => [(10010, SELECT)],
+        _ => return false,
+    }
+    let x: u64 = (p.x.to_i64() & 0xFFFF_FFFF).to_u64()
+    let y: u64 = (p.y.to_i64() & 0xFFFF_FFFF).to_u64()
+    let element: u64 = 0
+    let _ = Com.cached_from_value(method(r.root, ROOT_FROM_POINT), r.root, x | (y << 32), r.cache, mut element)
+    if element == 0 { return false }
+    defer { drop_object(element) }
+    let c: Control = read_control(element)
+    if c.label != t.label || c.kind != t.kind || !c.enabled { return false }
+    for (kind, interface) in ways {
+        let pattern: u64 = 0
+        if Com.pattern(method(element, ELEMENT_PATTERN), element, kind, interface, mut pattern) != 0 || pattern == 0 { continue }
+        defer { drop_object(pattern) }
+        let result: i32 = Com.go(method(pattern, PATTERN_GO), pattern)
+        return result == 0 || result == TOO_SLOW
+    }
+    false
+}
+
+pub enum PressCue {
+    Press { at: Point, target: Target }
+    Quit
+}
+
+/// Presses controls on a thread of its own, because some apps do not return until the dialog they opened is closed.
+pub fn run_press(cues: std.sync.Channel<PressCue>, done: std.sync.Channel<bool>) needs { Win, Com, std.Unsafe } {
+    let r = Reader { root: 0, cache: 0, condition: 0 }
+    loop {
+        match cues.recv() catch { std.sync.ChannelClosed { .. } => return } {
+            .Quit => return,
+            .Press { at, target } => {
+                // Two threads that start a reader at the same moment can leave one without.
+                if r.root == 0 { r = Reader.start() }
+                let _ = done.try_send(r.press(at, target))
+            }
+        }
+    }
 }
 
 pub fn Reader.focused(r: Reader) -> Option<Control> needs { Win, Com, std.Unsafe } {

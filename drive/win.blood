@@ -89,6 +89,12 @@ pub shareable extern service Win {
     fn metric(index: i32) -> i32 = "GetSystemMetrics"
     fn find_window(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
     fn get_property(window: u64, @ptr name: [u16]) -> u64 = "GetPropW"
+    fn set_property(window: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
+    fn pointer(mut at: Point) -> i32 = "GetCursorPos"
+    fn window_rect(window: u64, mut area: Rect) -> i32 = "GetWindowRect"
+    fn is_window(window: u64) -> i32 = "IsWindow"
+    fn print_window(window: u64, dc: u64, flags: u32) -> i32 = "PrintWindow"
+    fn exit(code: u32) = "ExitProcess"
     fn fine_timer(ms: u32) -> u32 = "timeBeginPeriod"
     fn fine_timer_end(ms: u32) -> u32 = "timeEndPeriod"
     fn execute(owner: u64, @ptr verb: [u16], @ptr target: [u16], args: u64, folder: u64, how: i32) -> u64 = "ShellExecuteW"
@@ -125,6 +131,8 @@ pub struct Window {
     pub area: Rect
 }
 
+/// Without this flag, browsers come out black.
+priv const PRINT_EVERYTHING: u32 = 2
 priv const CAPTURE_OP: u32 = 0x40CC_0020
 priv const PER_MONITOR_AWARE_V2: i64 = -4
 priv const CURRENT_SETTINGS: u32 = 0xFFFF_FFFF
@@ -180,7 +188,18 @@ pub fn screens() -> Vec<Screen> needs { Win } {
 }
 
 /// Copies desktop pixels as RGBA.
-pub fn capture(area: Rect) -> Vec<u8> needs { Win } fails { Failed } {
+pub fn capture(area: Rect) -> Vec<u8> needs { Win } fails { Failed } { copy(area, 0)? }
+
+/// A window's own picture and its size from 0, 0. Windows draws it even when other windows cover it.
+pub fn snapshot(window: u64) -> (Vec<u8>, Rect) needs { Win } fails { Failed } {
+    let r = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    if Win.window_rect(window, mut r) == 0 { fail Failed { why: "the window is gone" } }
+    let whole = Rect { left: 0, top: 0, right: r.width(), bottom: r.height() }
+    (copy(whole, window)?, whole)
+}
+
+/// Copies `area` of the desktop, or all of `window` when it is not 0.
+priv fn copy(area: Rect, window: u64) -> Vec<u8> needs { Win } fails { Failed } {
     if area.is_empty() { fail Failed { why: "the capture area is empty" } }
     let w: i32 = area.width()
     let h: i32 = area.height()
@@ -193,7 +212,8 @@ pub fn capture(area: Rect) -> Vec<u8> needs { Win } fails { Failed } {
     if bitmap == 0 { fail Failed { why: "Windows could not allocate the screenshot" } }
     defer { let _ = Win.delete_object(bitmap) }
     let before: u64 = Win.select_object(memory, bitmap)
-    let copied: i32 = Win.bit_blt(memory, 0, 0, w, h, desktop, area.left, area.top, CAPTURE_OP)
+    let copied: i32 = if window == 0 { Win.bit_blt(memory, 0, 0, w, h, desktop, area.left, area.top, CAPTURE_OP) }
+        else { Win.print_window(window, memory, PRINT_EVERYTHING) }
     let _ = Win.select_object(memory, before)
     if copied == 0 { fail Failed { why: "the screen cannot be captured right now. It may be locked or showing a UAC prompt" } }
     let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0)

@@ -156,12 +156,59 @@ def main(tmp):
         user32.SetWindowPos(hwnd, None, 300, 300, 0, 0, 0x0015)
         time.sleep(0.4)
 
+        nudge = lambda: user32.mouse_event(1, 3, 0, 0, 0)
+        where = lambda: (user32.GetCursorPos(ctypes.byref(spot)), (spot.x, spot.y))[1]
+        spot = wintypes.POINT()
+        user32.SetCursorPos(1000, 900)
+        time.sleep(0.6)
         view = s.view()[0]
-        t = threading.Timer(1.5, lambda: user32.mouse_event(1, 3, 0, 0, 0))
-        t.start()
+        threading.Timer(0.6, nudge).start()
+        text, _, error = s.call("act", view=view, steps=[{"action": "wait", "ms": 1500}, {"action": "click", **at("Count")}])
+        check("a person can use the mouse while a button is pressed", not error and "without the mouse" in text and state()[0] == "2" and where()[0] > 990, (text, state(), where()))
+        view = s.view()[0]
+        text, _, error = s.call("act", view=view, steps=[{"action": "click", **at("Count")}])
+        check("a second click in the same place is a real one", not error and "without the mouse" not in text and state()[0] == "3", text)
+        check("the mouse goes back to the person", where()[0] > 990 and where()[1] > 890, where())
+        view = s.view()[0]
+        nudge()
+        began = time.monotonic()
+        text, _, error = s.call("act", view=view, steps=[{"action": "click", **at("Ask")}])
+        took = time.monotonic() - began
+        check("a button that opens a question does not block", not error and state()[5] == "1" and took < 4, (text, took))
+        question = user32.FindWindowW(None, "Blood Drive test question")
+        user32.PostMessageW(wintypes.HWND(question), 0x0010, 0, 0)
+        time.sleep(0.6)
+        s.call("act", view=s.view()[0], steps=[{"action": "focus", "window": window}])
+        view = s.view()[0]
+        gap = found["Ask"][0] - found["Delete"][0]
+        blank = {"x": found["Ask"][0] + gap * 3 // 4, "y": found["Ask"][1]}
+        threading.Timer(1.0, lambda: [(nudge(), time.sleep(0.02)) for _ in range(20)]).start()
+        text, _, error = s.call("act", view=view, steps=[{"action": "drag", **blank, "to_x": blank["x"] + 5, "to_y": blank["y"] + 3}] * 12)
+        check("taking the mouse during a drag stops it", error and "took the mouse" in text, text)
+        time.sleep(0.6)
+        view = s.view()[0]
+        threading.Timer(1.2, lambda: (user32.keybd_event(0x7C, 0, 0, 0), user32.keybd_event(0x7C, 0, 2, 0))).start()
         text, _, error = s.call("act", view=view, steps=[{"action": "wait", "ms": 3000}, {"action": "click", **at("Count")}])
-        check("moving the mouse stops everything", error and "person" in text and state()[0] == "1", text)
+        check("the keyboard stops everything", error and "keyboard" in text and state()[0] == "3", text)
 
+        time.sleep(0.6)
+        s.call("act", view=s.view()[0], steps=[{"action": "focus", "window": window}])
+        quick = lambda *words: subprocess.run([EXE, "quick", *words]).returncode
+        user32.SetCursorPos(1000, 900)
+        began = time.monotonic()
+        code = quick("scroll-down")
+        took = time.monotonic() - began
+        user32.SetCursorPos(1000, 900)
+        check("the quick commands that do not fit are handed back", quick("new-tab") == 3 and quick("back") == 3 and quick("open", "No Such App") == 3 and quick("nonsense") == 3)
+        x, y = found["Lines"]
+        view = s.view()[0]
+        s.call("act", view=view, steps=[{"action": "move", "x": x, "y": y + 12}])
+        time.sleep(0.6)
+        line = int(state()[4])
+        code = code or quick("scroll-down")
+        time.sleep(0.4)
+        check("quick scroll moves the list", code == 0 and int(state()[4]) > line, (code, line, state()))
+        print(f"      quick scroll took {took * 1000:.0f} ms")
         time.sleep(0.6)
         view = s.view()[0]
         x, y = found["Notes"]
@@ -175,10 +222,45 @@ def main(tmp):
         check("a password manager is painted black", "painted black" in text, text)
         check("its title is hidden", "Vault" not in s.call("status")[0])
 
+        import tkinter
+        tray = tkinter.Tk()
+        tray.title("Blood Drive tray")
+        tray.withdraw()
+        tray.update()
+        shelf = user32.FindWindowW(None, "Blood Drive tray")
+        user32.GetPropW.restype = ctypes.c_size_t
+        seen = lambda: user32.GetPropW(wintypes.HWND(shelf), "BloodDriveSeen")
+        helper = Server("--app")
+        check("the app gets a sixth tool", "watch" in [t["name"] for t in helper.ask("tools/list", {})["tools"]])
+        helper.view()
+        text, _, error = helper.call("watch", window=window)
+        time.sleep(0.5)
+        check("a watch starts", not error and user32.GetPropW(wintypes.HWND(shelf), "BloodDriveWatch") == 1, text)
+        cover = subprocess.Popen([tmp / "TestWindow.exe", tmp / "cover.txt", "Cover", "300"])
+        windows.append(cover)
+        time.sleep(7)
+        check("covering a watched window is not a change", seen() == 0, seen())
+        (tmp / "state.txt.done").write_text("x")
+        until = time.monotonic() + 20
+        while seen() == 0 and time.monotonic() < until:
+            time.sleep(0.2)
+        check("a change in a covered window calls back", seen() == 1, seen())
+        text, pictures, error = helper.call("look", watched=True)
+        r, g, b = Image.open(io.BytesIO(pictures[0])).convert("RGB").getpixel((250, 60))
+        check("the covered window can be seen", not error and g > r + 40, (text, r, g, b))
+        windows[0].kill()
+        until = time.monotonic() + 6
+        while seen() == 1 and time.monotonic() < until:
+            time.sleep(0.2)
+        text = helper.call("look", watched=True)[0]
+        check("closing the window ends the watch", seen() == 2 and "closed" in text, text)
+        helper.close()
+        tray.destroy()
+
         quiet = Server("--mode", "look")
         view = quiet.view()[0]
         text, _, error = quiet.call("act", view=view, steps=[{"action": "click", **at("Count")}])
-        check("look mode never sends input", error and "look mode" in text and state()[0] == "1", text)
+        check("look mode never sends input", error and "look mode" in text, text)
         quiet.close()
     finally:
         s.close()

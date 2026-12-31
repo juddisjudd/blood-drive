@@ -1,0 +1,35 @@
+namespace blood_drive
+
+test "a change is told once it has settled" {
+    let w = Watchful { stirred: 0, told: 0 }
+    assert !w.notice(12_000, true, true)
+    assert !w.notice(14_000, false, true)
+    assert w.notice(16_000, false, true)
+    assert !w.notice(30_000, false, false)
+}
+
+test "a window that never rests is told about once a minute" {
+    let w = Watchful { stirred: 0, told: 0 }
+    let told: u64 = 0
+    for i in 1..=80 { if w.notice(i * 1_500, true, true) { told += 1 } }
+    assert told == 2
+}
+
+test "a blinking caret is not a change" {
+    let a: Vec<u8> = Vec.filled(4_000 * 4, 0)
+    let b: Vec<u8> = a.clone()
+    for i in 0..40 { b[i * 4] = 255 }
+    assert !differs(a, b)
+    for i in 0..400 { b[i * 4] = 255 }
+    assert differs(a, b)
+}
+
+test "short commands run only where their keys are known" {
+    assert Where.Browser.allows("chrome.exe") && !Where.Browser.allows("winword.exe")
+    assert Where.BrowserOrFiles.allows("Explorer.EXE")
+    assert quick_named("close-everything") is .None
+    for name in ["top", "bottom", "back", "forward", "new-tab", "next-tab", "previous-tab", "reopen-tab", "zoom-in", "zoom-out", "zoom-reset", "volume-up", "volume-down"] {
+        let Some(q) = quick_named(name) else { assert false; return }
+        if q is .Keys { keys, .. } { let _ = parse_chord(keys)? }
+    }
+}

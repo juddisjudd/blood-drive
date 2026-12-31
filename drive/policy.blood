@@ -115,6 +115,8 @@ pub fn is_protected(app: str) -> bool { listed(PROTECTED_APPS, app) }
 
 pub fn is_terminal(app: str) -> bool { listed(TERMINAL_APPS, app) }
 
+pub fn is_browser(app: str) -> bool { listed(BROWSERS, app) }
+
 pub fn is_ours(app: str) -> bool { std.text.ascii_lower_str(app).starts_with("blood-drive") }
 
 /// Whether pressing Enter here probably sends a message.

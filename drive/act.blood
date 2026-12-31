@@ -45,7 +45,43 @@ pub struct Hands {
     priv drawn: Rect
     /// How often the person had said stop when this batch began.
     priv stops: u64
+    /// Where the mouse was last seen.
+    priv pointer: Point
+    /// Whether Blood Drive is moving the mouse right now. A touch then stops it.
+    priv holding: bool
+    /// When the person last used the keyboard and the mouse.
+    priv keyed: u64
+    priv moused: u64
+    /// When Blood Drive last took the mouse.
+    priv lent: u64
+    /// Where the person had the mouse before Blood Drive took it.
+    priv home: Option<Point>
+    /// Whether the mouse has to stay where it is, over something that opens on hover.
+    priv hovering: bool
+    priv pressed: Option<Point>
+    priv stuck: bool
+    /// Where the next input takes the mouse.
+    priv goal: Option<Point>
 }
+
+/// What one batch of steps hands on to the next.
+@derive(Copy)
+pub struct Past {
+    pub tick: u32 = 0
+    pub pointer: Point = Point { x: 0, y: 0 }
+    pub moused: u64 = 0
+    /// Where a control was last pressed without the mouse. If that did nothing, the next click there is a real one.
+    pub pressed: Option<Point> = .None
+    /// Whether an app has not returned from that press yet.
+    pub stuck: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Touch { Nobody, Mouse, Keys }
+
+/// For this long after the person used the mouse, Blood Drive leaves it alone where it can.
+priv const SHARING_MS: u64 = 10_000
+priv const MOUSE_REST_MS: u64 = 400
 
 pub const MAX_STEPS: u64 = 40
 pub const MAX_POINTS: u64 = 200
@@ -105,28 +141,94 @@ priv fn stops() -> u64 needs { Win } {
     if window == 0 { 0 } else { Win.get_property(window, std.sys.utf8_to_utf16_nul("BloodDriveStops")) }
 }
 
-/// Waits until nobody has touched the mouse or keyboard for a moment.
-pub fn Hands.take(front: u64, own_tick: u32) -> Hands needs { Win } fails { Failed } {
-    let started: u64 = Win.tick()
-    loop {
-        let now: u64 = Win.tick()
-        let last: u32 = input_tick()
-        let idle: u64 = (now & 0xFFFF_FFFF) - std.num.min(last.to_u64(), now & 0xFFFF_FFFF)
-        if last == own_tick || idle >= IDLE_BEFORE_START_MS.to_u64() {
-            return Hands { last_tick: last, front, drawn: Rect { left: 0, top: 0, right: 0, bottom: 0 }, stops: stops() }
-        }
-        if now - started > IDLE_PATIENCE_MS {
-            fail stop("a person is using the mouse or keyboard. Wait, then look again")
-        }
-        Win.sleep(50)
-    }
+priv fn mouse_at() -> Point needs { Win } {
+    let at = Point { x: 0, y: 0 }
+    let _ = Win.pointer(mut at)
+    at
 }
 
-priv fn Hands.check_free(h: Hands) needs { Win } fails { Failed } {
-    if input_tick() != h.last_tick {
-        fail stop("a person touched the mouse or keyboard, so Blood Drive stopped. Ask before continuing")
+priv fn any_down(first: i32, last: i32) -> bool needs { Win } {
+    for vk in first..=last { if Win.key_state(vk) < 0 { return true } }
+    false
+}
+
+/// Waits until nobody is typing. The person may keep using the mouse.
+pub fn Hands.take(front: u64, past: Past) -> Hands needs { Win } fails { Failed } {
+    let now: u64 = Win.tick()
+    let last: u32 = input_tick()
+    let at: Point = mouse_at()
+    let idle: u64 = (now & 0xFFFF_FFFF) - std.num.min(last.to_u64(), now & 0xFFFF_FFFF)
+    let ours: bool = last == past.tick
+    let h = Hands {
+        last_tick: last, front, drawn: Rect { left: 0, top: 0, right: 0, bottom: 0 }, stops: stops(), pointer: at, holding: false,
+        keyed: if !ours && idle < IDLE_BEFORE_START_MS.to_u64() { now } else { 0 },
+        moused: if !ours && past.tick != 0 && at != past.pointer { now } else { past.moused },
+        lent: 0, home: .None, hovering: false, pressed: past.pressed, stuck: past.stuck, goal: .None,
+    }
+    while h.keyed != 0 && Win.tick() < h.keyed + IDLE_BEFORE_START_MS.to_u64() {
+        if Win.tick() > now + IDLE_PATIENCE_MS { fail stop("a person is typing. Wait, then look again") }
+        Win.sleep(20)
+        let _ = h.notice()
+    }
+    h
+}
+
+pub fn Hands.past(h: Hands) -> Past { Past { tick: h.last_tick, pointer: h.pointer, moused: h.moused, pressed: h.pressed, stuck: h.stuck } }
+
+/// Finds out whether a person used the mouse or the keyboard since the last look. Anything unclear counts as the keyboard.
+priv fn Hands.notice(mut h: Hands) -> Touch needs { Win } {
+    let tick: u32 = input_tick()
+    if tick == h.last_tick { return .Nobody }
+    let at: Point = mouse_at()
+    let mouse_used: bool = at != h.pointer || any_down(1, 6)
+    h.last_tick = tick
+    h.pointer = at
+    if any_down(7, 254) || !mouse_used {
+        h.keyed = Win.tick()
+        return .Keys
+    }
+    h.moused = Win.tick()
+    .Mouse
+}
+
+priv fn Hands.check_free(mut h: Hands) needs { Win } fails { Failed } {
+    match h.notice() {
+        .Nobody => (),
+        .Keys => fail stop("a person used the keyboard, so Blood Drive stopped. Ask before continuing"),
+        .Mouse => if h.holding { fail stop("a person took the mouse, so Blood Drive stopped. Ask before continuing") },
     }
     if stops() > h.stops { fail stop("the person said to stop") }
+}
+
+priv fn Hands.sharing(h: Hands) -> bool needs { Win } { h.moused != 0 && Win.tick() < h.moused + SHARING_MS }
+
+/// Takes the mouse once the person rests it. Returns whether that took a while.
+priv fn Hands.borrow_mouse(mut h: Hands) -> bool needs { Win } fails { Failed } {
+    let started: u64 = Win.tick()
+    let waited: bool = false
+    while h.moused != 0 && Win.tick() < h.moused + MOUSE_REST_MS {
+        if Win.tick() > started + IDLE_PATIENCE_MS { fail stop("a person is using the mouse, and this step needs it. Wait, then look again") }
+        waited = true
+        Win.sleep(20)
+        h.check_free()?
+    }
+    if h.home is .None { h.home = .Some(h.pointer) }
+    h.lent = Win.tick()
+    h.holding = true
+    h.hovering = false
+    waited
+}
+
+/// Puts the mouse back for a person who was using it.
+pub fn Hands.give_back(mut h: Hands) needs { Win } {
+    let .Some(home) = h.home else { return }
+    if h.hovering || !h.sharing() || h.moused > h.lent || !(h.notice() is .Nobody) { return }
+    let x: i32 = absolute(home.x, Win.metric(76), Win.metric(78))
+    let y: i32 = absolute(home.y, Win.metric(77), Win.metric(79))
+    let _ = Win.send_input(1, [mouse(x, y, 0, MOUSE_MOVE)], 40)
+    Win.sleep(20)
+    h.last_tick = input_tick()
+    h.pointer = mouse_at()
 }
 
 /// Sends input, then remembers its timestamp so later human input stands out.
@@ -136,11 +238,23 @@ priv fn Hands.send(mut h: Hands, events: Vec<RawInput>, gap_ms: u32) needs { Win
     if sent.to_u64() != events.len() {
         fail stop("Windows blocked the input. The app may be running as administrator")
     }
-    Win.sleep(gap_ms)
     h.last_tick = input_tick()
+    h.pointer = mouse_at()
+    let goal: Point = h.goal ?? h.pointer
+    h.goal = .None
+    Win.sleep(gap_ms)
+    let tick: u32 = input_tick()
+    let at: Point = mouse_at()
+    // Windows now and then delivers our own input late. Anything else is left for the next check.
+    if tick != h.last_tick && near(at, goal) && !any_down(7, 254) {
+        h.last_tick = tick
+        h.pointer = at
+    }
 }
 
-priv fn Hands.pause(h: Hands, ms: u64) needs { Win } fails { Failed } {
+priv fn near(a: Point, b: Point) -> bool { a.x - b.x <= 2 && b.x - a.x <= 2 && a.y - b.y <= 2 && b.y - a.y <= 2 }
+
+priv fn Hands.pause(mut h: Hands, ms: u64) needs { Win } fails { Failed } {
     let end: u64 = Win.tick() + ms
     while Win.tick() < end {
         h.check_free()?
@@ -152,6 +266,7 @@ priv fn Hands.move_to(mut h: Hands, l: Lines, p: Point) needs { Win } fails { Fa
     let x: i32 = absolute(p.x, Win.metric(76), Win.metric(78))
     let y: i32 = absolute(p.y, Win.metric(77), Win.metric(79))
     l.tell(.Pointer { at: p })
+    h.goal = .Some(p)
     h.send([mouse(x, y, 0, MOUSE_MOVE)], 30)?
 }
 
@@ -202,6 +317,7 @@ priv fn Hands.approve(mut h: Hands, l: Lines, what: str, app: str, why: str) nee
         Win.sleep(200)
     }
     h.last_tick = input_tick()
+    h.pointer = mouse_at()
 }
 
 /// The Windows message box, for when the card cannot be drawn.
@@ -263,8 +379,8 @@ priv fn require_same(v: View, p: Point) needs { Win } fails { Failed } {
     }
 }
 
-/// Runs every check for a pointer step and moves the pointer there.
-priv fn Hands.aim(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: str) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+/// Runs every check for a pointer step.
+priv fn Hands.clear_to(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: str) -> (Target, str) needs { Win, Com, std.Unsafe } fails { Failed } {
     h.check_free()?
     let ours: bool = h.drawn.contains(p) && root_at(p) == h.front
     if !ours { require_same(v, p)? }
@@ -273,7 +389,18 @@ priv fn Hands.aim(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: st
     let verdict: Verdict = judge_click(v.mode, t)
     h.enforce(l, verdict, what, t.app)?
     if verdict is .Ask { .. } && !ours { require_same(v, p)? }
+    (t, what)
+}
+
+/// Takes the mouse to a spot that was already checked.
+priv fn Hands.reach(mut h: Hands, l: Lines, v: View, p: Point) needs { Win } fails { Failed } {
+    if h.borrow_mouse()? && !(h.drawn.contains(p) && root_at(p) == h.front) { require_same(v, p)? }
     h.move_to(l, p)?
+}
+
+priv fn Hands.aim(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: str) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let (_, what): (Target, str) = h.clear_to(r, l, v, p, verb)?
+    h.reach(l, v, p)?
     what
 }
 
@@ -318,8 +445,18 @@ priv fn Hands.click(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
     let count: u64 = s.count ?? 1
     if count == 0 || count > 3 { fail stop("count must be 1, 2 or 3") }
     let (down, up) = button_flags(s.button ?? "left")?
-    let did: str = h.aim(r, l, v, p, "click")?
     let window: u64 = root_at(p)
+    let (t, did): (Target, str) = h.clear_to(r, l, v, p, "click")?
+    let again: bool = h.pressed is .Some(last) && patch_around(last, PATCH_RADIUS, v.source).contains(p)
+    if count == 1 && (s.button ?? "left") == "left" && h.sharing() && !again && l.try_press(p, t, mut h.stuck) {
+        l.tell(.Pointer { at: p })
+        l.tell(.Click)
+        h.pressed = .Some(p)
+        h.follow(window)?
+        return "$did without the mouse"
+    }
+    h.pressed = .None
+    h.reach(l, v, p)?
     l.tell(.Click)
     for _ in 0..count { h.send([mouse(0, 0, 0, down), mouse(0, 0, 0, up)], 40)? }
     h.follow(window)?
@@ -386,6 +523,7 @@ priv fn Hands.glide(mut h: Hands, l: Lines, p: Point) needs { Win } fails { Fail
     l.tell(.Pointer { at: p })
     let x: i32 = absolute(p.x, Win.metric(76), Win.metric(78))
     let y: i32 = absolute(p.y, Win.metric(77), Win.metric(79))
+    h.goal = .Some(p)
     h.send([mouse(x, y, 0, MOUSE_MOVE)], POINT_MS)?
 }
 
@@ -429,6 +567,7 @@ priv fn Hands.scroll(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str
     let app: str = app_of(root_at(p))
     if is_protected(app) || app.is_empty() { fail stop("that app is protected or unknown") }
     if v.mode is .Strict { h.approve(l, "scroll", app, "strict mode asks before every action")? }
+    let _ = h.borrow_mouse()?
     h.move_to(l, p)?
     let notch: i32 = if amount > 0 { -120 } else { 120 }
     for _ in 0..(if amount > 0 { amount } else { -amount }) { h.send([mouse(0, 0, notch, MOUSE_WHEEL)], 20)? }
@@ -458,15 +597,9 @@ priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
     let t: Target = focused_target(r, h.front)
     h.enforce(l, judge_chord(v.mode, t, chord), "press $text", t.app)?
     h.check_front()?
-    let events: Vec<RawInput> = []
+    let events: Vec<RawInput> = chord_events(chord)
     let times: u64 = s.count ?? 1
     if times == 0 || times > MAX_PRESSES { fail stop("count must be 1 to $MAX_PRESSES") }
-    for vk in chord.keys { events.push(key(vk, false)) }
-    let i: u64 = chord.keys.len()
-    while i > 0 {
-        i -= 1
-        events.push(key(chord.keys[i], true))
-    }
     for i in 0..times {
         if i > 0 {
             h.check_front()?
@@ -497,11 +630,26 @@ priv fn Hands.focus(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win
 /// Runs one step and says what it did.
 pub fn Hands.run(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
     if v.mode is .Look { fail stop("Blood Drive is in look mode, so it cannot send input") }
+    try {
+        let did: str = h.step(r, l, v, s)?
+        h.holding = false
+        did
+    } catch {
+        e => {
+            h.holding = false
+            fail e
+        }
+    }
+}
+
+priv fn Hands.step(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
     match s.action {
         "click" => h.click(r, l, v, s)?,
         "move" => {
             let p: Point = point_in(v, s.x, s.y)?
+            let _ = h.borrow_mouse()?
             h.move_to(l, p)?
+            h.hovering = true
             "move the pointer"
         },
         "drag" => h.drag(r, l, v, s)?,
@@ -518,4 +666,79 @@ pub fn Hands.run(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str nee
         },
         _ => fail stop("unknown action \"${s.action}\""),
     }
+}
+
+/// Runs a short command on the window in front. Returns false when the assistant should do it instead.
+pub fn run_quick(r: Reader, words: Vec<str>) -> bool needs { Win, Com, std.Unsafe } {
+    let front: u64 = Win.foreground()
+    let app: str = app_of(front)
+    let h: Hands = match (try Hands.take(front, Past { tick: input_tick() })) {
+        .Ok(h) => h,
+        .Err(_) => return false,
+    }
+    try {
+        if words.len() == 2 && words[0] == "open" { return h.quick_open(words[1])? }
+        if words.len() != 1 { return false }
+        let .Some(q) = quick_named(words[0]) else { return false }
+        match q {
+            .Scroll { notches } => {
+                if app.is_empty() || is_ours(app) || is_protected(app) { return false }
+                h.quick_scroll(notches)?
+            }
+            .Keys { keys, times, where_ } => {
+                if !where_.allows(app) { return false }
+                let chord: Chord = parse_chord(keys) catch { e => fail stop(e.describe()) }
+                if !(where_ is .Nowhere) {
+                    h.check_front()?
+                    if !(judge_chord(.Guarded, focused_target(r, front), chord) is .Allow) { return false }
+                }
+                for _ in 0..times { h.send(chord_events(chord), 10)? }
+            }
+        }
+        true
+    } catch {
+        Failed { .. } => false,
+    }
+}
+
+priv fn chord_events(chord: Chord) -> Vec<RawInput> {
+    let events: Vec<RawInput> = []
+    for vk in chord.keys { events.push(key(vk, false)) }
+    let i: u64 = chord.keys.len()
+    while i > 0 {
+        i -= 1
+        events.push(key(chord.keys[i], true))
+    }
+    events
+}
+
+/// The wheel turns whatever is under the mouse, so a mouse elsewhere visits the front window for a moment.
+priv fn Hands.quick_scroll(mut h: Hands, notches: i32) needs { Win } fails { Failed } {
+    let home: Point = mouse_at()
+    let away: bool = root_at(home) != h.front
+    if away {
+        let middle: Point = area_of(h.front).center()
+        if root_at(middle) != h.front { fail stop("the window is covered") }
+        h.jump(middle)?
+    }
+    let turn: i32 = if notches > 0 { -120 } else { 120 }
+    for _ in 0..(if notches > 0 { notches } else { -notches }) { h.send([mouse(0, 0, turn, MOUSE_WHEEL)], 12)? }
+    if away { h.jump(home)? }
+}
+
+priv fn Hands.jump(mut h: Hands, p: Point) needs { Win } fails { Failed } {
+    h.goal = .Some(p)
+    h.send([mouse(absolute(p.x, Win.metric(76), Win.metric(78)), absolute(p.y, Win.metric(77), Win.metric(79)), 0, MOUSE_MOVE)], 12)?
+}
+
+priv fn Hands.quick_open(mut h: Hands, name: str) -> bool needs { Win, Com, std.Unsafe } fails { Failed } {
+    let apps: Vec<App> = start_menu()
+    let .Some(i) = app_named(apps, name) else { return false }
+    if risky_word(apps[i].name) is .Some(_) { return false }
+    h.send([mouse(0, 0, 0, 0x0001)], 20)?
+    let before: u64 = Win.foreground()
+    if Win.execute(0, std.sys.utf8_to_utf16_nul("open"), std.sys.utf8_to_utf16_nul("shell:AppsFolder\\${apps[i].id}"), 0, 0, 1) <= 32 { return false }
+    let began: u64 = Win.tick()
+    while Win.tick() < began + 2_500 && (Win.foreground() == before || Win.foreground() == 0) { Win.sleep(30) }
+    true
 }
