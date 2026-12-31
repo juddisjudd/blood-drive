@@ -52,6 +52,10 @@ pub struct Settings {
     pub spot: Option<Dot> = .None
     /// Whether clicks pass through the drop to the app behind it.
     pub through: bool = false
+    /// Parts of the desktop that the assistant never sees, in screen pixels.
+    pub private_areas: Vec<Area> = []
+    /// Whether a list of what Blood Drive did is kept.
+    pub log: bool = false
 }
 
 pub fn Settings.model(s: Settings) -> str { s.models[s.assistant.index()].clone() }
@@ -76,7 +80,12 @@ pub fn Settings.to_text(s: Settings) -> str {
         if !models.is_empty() { models.push(", ") }
         models.push(std.json.encode(m))
     }
-    "{\n  \"assistant\": ${std.json.encode(s.assistant.name())},\n  \"models\": [$models],\n  \"aloud\": ${s.aloud},\n  \"natural\": ${s.natural},\n  \"speaker\": ${std.json.encode(s.speaker)},\n  \"pace\": ${s.pace},\n  $spot\"through\": ${s.through},\n  \"updates\": ${s.updates},\n  \"wake\": ${s.wake},\n  \"follow\": ${s.follow},\n  \"remember\": ${s.remember},\n  \"wake_spellings\": [$heard],\n  \"wake_level\": ${(s.habit.level * 100_000.0).to_i64()}\n}\n"
+    let areas: str = ""
+    for a in s.private_areas {
+        if !areas.is_empty() { areas.push(", ") }
+        areas.push("[${a.left}, ${a.top}, ${a.right}, ${a.bottom}]")
+    }
+    "{\n  \"assistant\": ${std.json.encode(s.assistant.name())},\n  \"models\": [$models],\n  \"aloud\": ${s.aloud},\n  \"natural\": ${s.natural},\n  \"speaker\": ${std.json.encode(s.speaker)},\n  \"pace\": ${s.pace},\n  $spot\"through\": ${s.through},\n  \"updates\": ${s.updates},\n  \"wake\": ${s.wake},\n  \"follow\": ${s.follow},\n  \"remember\": ${s.remember},\n  \"private_areas\": [$areas],\n  \"activity_log\": ${s.log},\n  \"wake_spellings\": [$heard],\n  \"wake_level\": ${(s.habit.level * 100_000.0).to_i64()}\n}\n"
 }
 
 /// Reads saved settings. Anything missing or wrong keeps its default.
@@ -106,6 +115,14 @@ pub fn read_settings(text: str) -> Settings {
     if dig(v, "drop_x").as_i64() is .Some(x) && dig(v, "drop_y").as_i64() is .Some(y) {
         s.spot = .Some(Dot { x: std.num.clamp(x, -100_000, 100_000).to_i32(), y: std.num.clamp(y, -100_000, 100_000).to_i32() })
     }
+    let areas: std.json.Value = dig(v, "private_areas")
+    for i in 0..std.num.min(areas.len(), MOST_AREAS) {
+        let .Some(a) = areas.at_view(i) else { continue }
+        let sides: Vec<i32> = []
+        for k in 0..a.len() { if a.at_view(k) is .Some(n) && n.as_i64() is .Some(side) { sides.push(std.num.clamp(side, -1_000_000, 1_000_000).to_i32()) } }
+        if sides.len() == 4 { s.private_areas.push(Area { left: sides[0], top: sides[1], right: sides[2], bottom: sides[3] }) }
+    }
+    s.log = dig(v, "activity_log").as_bool() ?? s.log
     s.wake = dig(v, "wake").as_bool() ?? s.wake
     s.follow = dig(v, "follow").as_bool() ?? s.follow
     s.remember = dig(v, "remember").as_bool() ?? s.remember

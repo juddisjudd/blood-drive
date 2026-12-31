@@ -30,8 +30,8 @@ pub fn black_out(mut pixels: Vec<u8>, area: Rect, hidden: Rect) {
     }
 }
 
-/// Captures `area` with every protected app painted black. Also returns how many were hidden.
-pub fn safe_capture(area: Rect) -> (Vec<u8>, u64) needs { Win } fails { Failed } {
+/// Captures `area` with every protected app and private part painted black. Also returns how many apps were hidden.
+pub fn safe_capture(area: Rect, private: [Rect]) -> (Vec<u8>, u64) needs { Win } fails { Failed } {
     let before: Vec<Window> = windows()
     let pixels: Vec<u8> = capture(area)?
     let hidden: u64 = 0
@@ -41,6 +41,7 @@ pub fn safe_capture(area: Rect) -> (Vec<u8>, u64) needs { Win } fails { Failed }
             hidden += 1
         }
     }
+    for p in private { black_out(mut pixels, area, p) }
     (pixels, hidden)
 }
 
@@ -87,9 +88,10 @@ pub fn changed_share(a: [u8], b: [u8]) -> u64 {
 }
 
 /// Whether the pixels around `p` still look the way they did in the view.
-pub fn View.still_shows(v: View, p: Point) -> bool needs { Win } fails { Failed } {
+pub fn View.still_shows(v: View, p: Point, private: [Rect]) -> bool needs { Win } fails { Failed } {
     let part: Rect = patch_around(p, PATCH_RADIUS, v.source)
     let now: Vec<u8> = capture(part)?
+    for h in private { black_out(mut now, part, h) }
     let then: Vec<u8> = crop(v.pixels, v.source, part)
     changed_share(then, now) <= MAX_CHANGED
 }

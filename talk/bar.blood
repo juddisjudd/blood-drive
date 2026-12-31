@@ -26,6 +26,8 @@ pub struct Bar {
     pub trouble: str = ""
     pub settings: Settings = Settings {}
     pub panel: Panel = Panel {}
+    /// The private area being drawn.
+    pub pick: Option<Pick> = .None
     pub typing: bool = false
     pub typing_from: u64 = 0
     pub field: ui.TextField = ui.TextField {}
@@ -103,6 +105,8 @@ pub enum Wish {
     RaiseSettings
     GiveKeyboardBack
     Save
+    OpenLog
+    ClearLog
     UseAssistant
     UseVoice
     Fetch

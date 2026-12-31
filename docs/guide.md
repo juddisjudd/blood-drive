@@ -56,6 +56,10 @@ When a command does not fit the window in front, the assistant gets it instead.
 - **Keep listening during a conversation.** On by default. It starts with a hands-free request, never with right Ctrl.
 - **Remember between conversations.** On by default. Blood Drive keeps up to 30 notes that you asked for, and your last 12 requests
   with short answers. The Memory page lists the notes. Remove one, or press Forget all twice to delete everything at once.
+- **Private areas.** On the Privacy page, press Add area and drag over a part of the screen. The assistant sees it as black, and it
+  cannot click or type there. The area belongs to the screen, so a window that you move out of it can be seen again. Up to 12 areas.
+- **Keep an activity log.** Off by default. Blood Drive then writes each step, and each picture it took, to `activity.txt`. The log
+  leaves out what was typed and the end of web addresses. Open or clear it on the Privacy page. The oldest half goes when it reaches 1 MB.
 - **Read replies aloud.** On or off, with three speeds.
 - **Windows or natural voice.** The natural voice is optional: ten Phonon voices, a 76 MB download from the settings window
   or `blood-drive-talk.exe get-voice`. It runs on the processor, on this PC. Every file is checked against a fixed SHA-256.
@@ -63,7 +67,7 @@ When a command does not fit the window in front, the assistant gets it instead.
   you press Update. The download is checked against the SHA-256 that GitHub lists, and if a file cannot be replaced, all of them
   are put back.
 
-Settings, memory and the voice are in `%LOCALAPPDATA%\Blood Drive`. Delete that folder to remove them.
+Settings, memory, the activity log and the voice are in `%LOCALAPPDATA%\Blood Drive`. Delete that folder to remove them.
 
 ## Assistants
 
@@ -95,7 +99,8 @@ as soon as it reports such a read. The only files it may open are the pictures t
 - While you use the mouse for something else, Blood Drive presses buttons, links and tabs without it. Drawing, dragging and typing
   into another box still need the mouse. It then waits until you let go of yours, and puts the pointer back afterwards.
 - An approval card appears before the assistant presses Delete, Send, Buy or a button with no name, presses Enter in a chat
-  or mail app, or uses a terminal. The card ignores clicks for its first 0.6 seconds.
+  or mail app, or uses a terminal. It also appears before the assistant types an access key or a card number,
+  or opens a web address that holds one. The card ignores clicks for its first 0.6 seconds.
 - A click is refused if that part of the screen changed after the assistant looked.
 - Password fields are never typed into. Known password managers are painted black and cannot be used.
 - The assistant cannot see or press Blood Drive's own drop, bubble and card.
@@ -112,6 +117,8 @@ Choose a server mode with `--mode`: `look` (no input), `guarded` (the default) o
   the assistant and model you picked. Close anything private first.
 - Notes and your last requests are in `memory.json` on this PC, as plain text. The notes go to the assistant you use. Earlier requests
   go only to the assistant that you said them to. You can turn this off.
+- Private areas are painted black before a picture leaves your PC, also in a watched window. The names of buttons and text there are
+  left out too. If the settings cannot be read, Blood Drive takes no pictures.
 - While a window is watched, your PC compares pictures of it. The assistant gets a picture of it only when something changed.
 - The check for updates tells GitHub your IP address, like any visit to a web page. You can turn it off.
 - Replies are read aloud on this PC. Their text is not sent to a voice service.
@@ -119,6 +126,7 @@ Choose a server mode with `--mode`: `look` (no input), `guarded` (the default) o
 
 ## Limits
 
+- A private area stays at the same place on the desktop. Check it after you change the resolution or move a monitor.
 - Speech recognition and the natural voice are English only.
 - Anyone who says the wake phrase can start Blood Drive, and so can a video. It does not check who is speaking.
 - With loudspeakers, two-word remarks in the middle of a spoken reply can be missed. "Stop" is not.

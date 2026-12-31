@@ -62,6 +62,10 @@ pub struct Hands {
     priv stuck: bool
     /// Where the next input takes the mouse.
     priv goal: Option<Point>
+    /// Private parts of the desktop, which no step may touch.
+    pub private: Vec<Rect>
+    /// Whether the person allowed the current step on the card.
+    pub allowed: bool
 }
 
 /// What one batch of steps hands on to the next.
@@ -163,7 +167,7 @@ pub fn Hands.take(front: u64, past: Past) -> Hands needs { Win } fails { Failed 
         last_tick: last, front, drawn: Rect { left: 0, top: 0, right: 0, bottom: 0 }, stops: stops(), pointer: at, holding: false,
         keyed: if !ours && idle < IDLE_BEFORE_START_MS.to_u64() { now } else { 0 },
         moused: if !ours && past.tick != 0 && at != past.pointer { now } else { past.moused },
-        lent: 0, home: .None, hovering: false, pressed: past.pressed, stuck: past.stuck, goal: .None,
+        lent: 0, home: .None, hovering: false, pressed: past.pressed, stuck: past.stuck, goal: .None, private: [], allowed: false,
     }
     while h.keyed != 0 && Win.tick() < h.keyed + IDLE_BEFORE_START_MS.to_u64() {
         if Win.tick() > now + IDLE_PATIENCE_MS { fail stop("a person is typing. Wait, then look again") }
@@ -307,7 +311,7 @@ priv fn Hands.approve(mut h: Hands, l: Lines, what: str, app: str, why: str) nee
     }
     if answer is .NoCard { answer = plain_box(what, app, why) }
     match answer {
-        .Allowed => (),
+        .Allowed => h.allowed = true,
         .TimedOut => fail stop("nobody answered the approval card within a minute, so the step was not sent"),
         _ => fail stop("the person declined: $what. Do not try it another way"),
     }
@@ -343,29 +347,36 @@ priv fn Hands.enforce(mut h: Hands, l: Lines, verdict: Verdict, what: str, app: 
     }
 }
 
-priv fn target_at(r: Reader, p: Point) -> Target needs { Win, Com, std.Unsafe } {
+/// What is known about a control. A name that could come from a private part is left out.
+priv fn target_of(c: Control, app: str, title: str, private: [Rect]) -> Target {
+    let label: str = if touches_hidden(private, c.area) { "" } else { c.label.clone() }
+    Target { app: app.clone(), title: title.clone(), label, kind: c.kind, password: c.password, private: all_hidden(private, c.area) }
+}
+
+priv fn target_at(r: Reader, p: Point, private: [Rect]) -> Target needs { Win, Com, std.Unsafe } {
     let window: u64 = root_at(p)
     let app: str = app_of(window)
     match r.at(p) {
-        .Some(c) => Target { app, title: title_of(window), label: c.label.clone(), kind: c.kind, password: c.password },
+        .Some(c) => target_of(c, app, title_of(window), private),
         .None => Target { app, known: false },
     }
 }
 
-priv fn focused_target(r: Reader, front: u64) -> Target needs { Win, Com, std.Unsafe } {
+priv fn focused_target(r: Reader, front: u64, private: [Rect]) -> Target needs { Win, Com, std.Unsafe } {
     let app: str = app_of(front)
     match r.focused() {
-        .Some(c) => Target { app, title: title_of(front), label: c.label.clone(), kind: c.kind, password: c.password },
+        .Some(c) => target_of(c, app, title_of(front), private),
         .None => Target { app, known: false },
     }
 }
 
-priv fn point_in(v: View, x: Option<i64>, y: Option<i64>) -> Point fails { Failed } {
+priv fn Hands.point_in(h: Hands, v: View, x: Option<i64>, y: Option<i64>) -> Point fails { Failed } {
     let .Some(px) = x else { fail stop("this step needs x and y") }
     let .Some(py) = y else { fail stop("this step needs x and y") }
     let .Some(p) = image_to_desktop(px, py, v.picture, v.source) else {
         fail stop("($px, $py) is outside the ${v.picture.w}x${v.picture.h} picture")
     }
+    if point_hidden(h.private, p) { fail stop(PRIVATE_PART) }
     p
 }
 
@@ -373,8 +384,8 @@ priv fn described(t: Target) -> str {
     if t.label.is_empty() { "an unnamed ${kind_name(t.kind)}" } else { "${kind_name(t.kind)} \"${t.label}\"" }
 }
 
-priv fn require_same(v: View, p: Point) needs { Win } fails { Failed } {
-    if !v.still_shows(p)? {
+priv fn Hands.require_same(h: Hands, v: View, p: Point) needs { Win } fails { Failed } {
+    if !v.still_shows(p, h.private)? {
         fail stop("that part of the screen changed since view ${v.id}. Look again before clicking")
     }
 }
@@ -383,18 +394,18 @@ priv fn require_same(v: View, p: Point) needs { Win } fails { Failed } {
 priv fn Hands.clear_to(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: str) -> (Target, str) needs { Win, Com, std.Unsafe } fails { Failed } {
     h.check_free()?
     let ours: bool = h.drawn.contains(p) && root_at(p) == h.front
-    if !ours { require_same(v, p)? }
-    let t: Target = target_at(r, p)
+    if !ours { h.require_same(v, p)? }
+    let t: Target = target_at(r, p, h.private)
     let what: str = "$verb ${described(t)}"
     let verdict: Verdict = judge_click(v.mode, t)
     h.enforce(l, verdict, what, t.app)?
-    if verdict is .Ask { .. } && !ours { require_same(v, p)? }
+    if verdict is .Ask { .. } && !ours { h.require_same(v, p)? }
     (t, what)
 }
 
 /// Takes the mouse to a spot that was already checked.
 priv fn Hands.reach(mut h: Hands, l: Lines, v: View, p: Point) needs { Win } fails { Failed } {
-    if h.borrow_mouse()? && !(h.drawn.contains(p) && root_at(p) == h.front) { require_same(v, p)? }
+    if h.borrow_mouse()? && !(h.drawn.contains(p) && root_at(p) == h.front) { h.require_same(v, p)? }
     h.move_to(l, p)?
 }
 
@@ -441,7 +452,7 @@ pub fn typing_events(text: str) -> Vec<Vec<RawInput>> {
 }
 
 priv fn Hands.click(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
-    let p: Point = point_in(v, s.x, s.y)?
+    let p: Point = h.point_in(v, s.x, s.y)?
     let count: u64 = s.count ?? 1
     if count == 0 || count > 3 { fail stop("count must be 1, 2 or 3") }
     let (down, up) = button_flags(s.button ?? "left")?
@@ -464,9 +475,9 @@ priv fn Hands.click(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
 }
 
 priv fn Hands.drag(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
-    let from: Point = point_in(v, s.x, s.y)?
-    let to: Point = point_in(v, s.to_x, s.to_y)?
-    let end: Target = target_at(r, to)
+    let from: Point = h.point_in(v, s.x, s.y)?
+    let to: Point = h.point_in(v, s.to_x, s.to_y)?
+    let end: Target = target_at(r, to, h.private)
     if is_protected(end.app) { fail stop("${end.app} is protected") }
     if is_terminal(end.app) { h.enforce(l, judge_click(v.mode, end), "drop something on ${end.app}", end.app)? }
     let (down, up) = button_flags("left")?
@@ -494,7 +505,7 @@ priv fn Hands.draw(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str n
     let points: Vec<Point> = []
     for p in given {
         if p.len() != 2 { fail stop("each point is [x, y]") }
-        points.push(point_in(v, .Some(p[0]), .Some(p[1]))?)
+        points.push(h.point_in(v, .Some(p[0]), .Some(p[1]))?)
     }
     let last: Point = points[points.len() - 1]
     if root_at(last) != root_at(points[0]) { fail stop("a drawing must stay inside one window") }
@@ -541,6 +552,7 @@ priv fn Hands.open(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win,
     }
     let verdict: Verdict = if v.mode is .Strict { Verdict.Ask { why: "strict mode asks before every action" } }
         else if s.url is .None && risky_word(name) is .Some(word) { Verdict.Ask { why: "its name says \"$word\"" } }
+        else if s.url is .Some(url) && secret_in(url) is .Some(kind) { Verdict.Ask { why: "the address holds what looks like $kind" } }
         else { .Allow }
     h.enforce(l, verdict, "open $name", name)?
     // Windows only lets the process that sent the latest input bring a new window to the front.
@@ -561,7 +573,7 @@ priv fn Hands.open(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win,
 }
 
 priv fn Hands.scroll(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
-    let p: Point = point_in(v, s.x, s.y)?
+    let p: Point = h.point_in(v, s.x, s.y)?
     let amount: i64 = s.amount ?? 3
     if amount == 0 || amount > MAX_NOTCHES || amount < -MAX_NOTCHES { fail stop("amount must be -$MAX_NOTCHES to $MAX_NOTCHES, and not 0") }
     let app: str = app_of(root_at(p))
@@ -580,7 +592,7 @@ priv fn Hands.type_text(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> 
     if units == 0 || units > MAX_TEXT_UNITS { fail stop("type 1 to $MAX_TEXT_UNITS characters per step") }
     if !typable(text) { fail stop("the text has control characters. Use the key action for keys") }
     h.check_front()?
-    let t: Target = focused_target(r, h.front)
+    let t: Target = focused_target(r, h.front, h.private)
     h.enforce(l, judge_text(v.mode, t, text), "type: $text", t.app)?
     for group in typing_events(text) {
         h.check_front()?
@@ -594,7 +606,7 @@ priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
     let .Some(text) = s.keys else { fail stop("key needs keys, such as ctrl+s") }
     let chord: Chord = parse_chord(text) catch { e => fail stop(e.describe()) }
     h.check_front()?
-    let t: Target = focused_target(r, h.front)
+    let t: Target = focused_target(r, h.front, h.private)
     h.enforce(l, judge_chord(v.mode, t, chord), "press $text", t.app)?
     h.check_front()?
     let events: Vec<RawInput> = chord_events(chord)
@@ -604,7 +616,7 @@ priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
         if i > 0 {
             h.check_front()?
             // Every press can land on another control, such as a button that Enter would push.
-            let next: Target = focused_target(r, h.front)
+            let next: Target = focused_target(r, h.front, h.private)
             if next != t { h.enforce(l, judge_chord(v.mode, next, chord), "press $text", next.app)? }
         }
         h.send(events, 40)?
@@ -646,7 +658,7 @@ priv fn Hands.step(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str n
     match s.action {
         "click" => h.click(r, l, v, s)?,
         "move" => {
-            let p: Point = point_in(v, s.x, s.y)?
+            let p: Point = h.point_in(v, s.x, s.y)?
             let _ = h.borrow_mouse()?
             h.move_to(l, p)?
             h.hovering = true
@@ -690,7 +702,7 @@ pub fn run_quick(r: Reader, words: Vec<str>) -> bool needs { Win, Com, std.Unsaf
                 let chord: Chord = parse_chord(keys) catch { e => fail stop(e.describe()) }
                 if !(where_ is .Nowhere) {
                     h.check_front()?
-                    if !(judge_chord(.Guarded, focused_target(r, front), chord) is .Allow) { return false }
+                    if !(judge_chord(.Guarded, focused_target(r, front, []), chord) is .Allow) { return false }
                 }
                 for _ in 0..times { h.send(chord_events(chord), 10)? }
             }

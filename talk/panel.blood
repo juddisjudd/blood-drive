@@ -14,9 +14,9 @@ pub struct LessonState {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Page { Assistant, Listening, Voice, Memory, App, About }
+pub enum Page { Assistant, Listening, Voice, Memory, Privacy, App, About }
 
-pub fn pages() -> [Page; 6] { [.Assistant, .Listening, .Voice, .Memory, .App, .About] }
+pub fn pages() -> [Page; 7] { [.Assistant, .Listening, .Voice, .Memory, .Privacy, .App, .About] }
 
 pub fn Page.name(p: Page) -> str {
     match p {
@@ -24,6 +24,7 @@ pub fn Page.name(p: Page) -> str {
         .Listening => "Listening",
         .Voice => "Voice",
         .Memory => "Memory",
+        .Privacy => "Privacy",
         .App => "App",
         .About => "About",
     }
@@ -47,7 +48,7 @@ pub struct Panel {
     pub filter: ui.TextField = ui.TextField {}
     pub startup: bool = false
     pub notes: Vec<Reminder> = []
-    /// Whether "Forget all" was pressed once.
+    /// Whether "Forget all" or "Clear" was pressed once.
     pub sure: bool = false
     pub voice: VoiceState = .Missing { why: "" }
 }
@@ -74,6 +75,11 @@ pub enum PanelMsg {
     Remember
     Forget { id: u64 }
     ForgetAll
+    AddArea
+    RemoveArea { index: u64 }
+    Log
+    OpenLog
+    ClearLog
     Aloud
     Natural { on: bool }
     Speaker { name: str }
@@ -164,6 +170,22 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
             out.push(.ForgetAll)
             return
         }
+        .AddArea => {
+            b.pick = .Some(Pick {})
+            b.panel.open = false
+            return
+        }
+        .RemoveArea { index } => if index < b.settings.private_areas.len() { let _ = try b.settings.private_areas.remove(index) },
+        .Log => b.settings.log = !b.settings.log,
+        .OpenLog => {
+            out.push(.OpenLog)
+            return
+        }
+        .ClearLog => {
+            b.panel.sure = !b.panel.sure
+            if !b.panel.sure { out.push(.ClearLog) }
+            return
+        }
         .Through => b.settings.through = !b.settings.through,
         .ResetSpot => b.settings.spot = .None,
         .Teach => {
@@ -218,6 +240,16 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
         }
     }
     out.push(.Save)
+}
+
+/// Takes the area that the person drew, or none when they cancelled, and shows the settings again.
+pub fn Bar.end_pick(mut b: Bar, area: Option<Area>, mut out: Vec<Wish>) {
+    b.pick = .None
+    b.panel.open = true
+    if area is .Some(a) {
+        b.settings.private_areas.push(a)
+        out.push(.Save)
+    }
 }
 
 pub fn Bar.end_lesson(mut b: Bar, mut out: Vec<Wish>) {
@@ -286,6 +318,7 @@ pub fn draw_panel(b: Bar, mut v: ui.View<Msg>) {
                     .Listening => draw_listening(b, mut v),
                     .Voice => draw_voice(b, mut v),
                     .Memory => draw_memory(b, mut v),
+                    .Privacy => draw_privacy(b, mut v),
                     .App => draw_app(b, mut v),
                     .About => draw_about(b, mut v),
                 }
@@ -392,6 +425,51 @@ priv fn note_row(mut v: ui.View<Msg>, n: Reminder) {
         }
         push_button(mut v, "delete", "Forget", false, .Panel { change: .Forget { id: n.id } })
         v.describe_label("Forget: ${n.text}")
+    }
+}
+
+priv fn draw_privacy(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "areas") { mut v =>
+        for i in 0..b.settings.private_areas.len() {
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                area_row(mut v, i, b.settings.private_areas[i])
+                line(mut v, "line")
+            }
+        }
+        action_row(mut v, "add-row", "Private areas") { mut v =>
+            if b.settings.private_areas.len() < MOST_AREAS { push_button(mut v, "add", "Add area", true, .Panel { change: .AddArea }) }
+        }
+    }
+    note(mut v, "areas-note", "The assistant sees these parts of the screen as black and cannot click there. They stay in place when you move a window.")
+    v.spacer("space", .Fill, .Fixed { pt: 4.0 })
+    group(mut v, "log-rows") { mut v =>
+        toggle(mut v, "log", "Keep an activity log", b.settings.log, .Panel { change: .Log })
+        line(mut v, "line-log")
+        action_row(mut v, "log-row", "Activity log") { mut v =>
+            push_button(mut v, "open", "Open", false, .Panel { change: .OpenLog })
+            push_button(mut v, "clear", if b.panel.sure { "Really?" } else { "Clear" }, b.panel.sure, .Panel { change: .ClearLog })
+        }
+    }
+    note(mut v, "log-note", "A text file on this PC with every step and picture. It leaves out what was typed.")
+}
+
+priv fn action_row(mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW }, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.text("name", name, v.style(name_style(true)))
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        body(mut v)
+    }
+}
+
+priv fn area_row(mut v: ui.View<Msg>, i: u64, a: Area) {
+    let place: str = "${a.right - a.left} × ${a.bottom - a.top} pixels, ${a.left} from the left, ${a.top} from the top"
+    v.row("area", ui.Box { w: .Fill, h: .Fixed { pt: 58.0 }, gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("name", "Area ${i + 1}", v.style(name_style(true)))
+            v.text("place", place, v.style(blood_paint.text(blood_paint.quiet(), 12.0, blood_paint.REGULAR)))
+        }
+        push_button(mut v, "remove", "Remove", false, .Panel { change: .RemoveArea { index: i } })
+        v.describe_label("Remove area ${i + 1}")
     }
 }
 

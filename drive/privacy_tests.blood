@@ -1,0 +1,39 @@
+namespace blood_drive
+
+test "private areas are read from the app's settings" {
+    let c: Care = parse_care("{\"assistant\":\"Claude\",\"activity_log\":true,\"private_areas\":[[-100,0,50,40]]}")?
+    assert c.log && c.hidden.len() == 1 && c.hidden[0] == Rect { left: -100, top: 0, right: 50, bottom: 40 }
+    let none: Care = parse_care("{}")?
+    assert !none.log && none.hidden.is_empty()
+}
+
+test "settings that cannot be read stop the work" {
+    for text in ["", "{", "{\"private_areas\":[[1,2,3]]}", "{\"private_areas\":\"x\"}", "{\"private_areas\":[[0,0,9999999999,5]]}"] {
+        assert (try parse_care(text)) is .Err(_)
+    }
+}
+
+test "a private area cannot be used, and names that touch it are private" {
+    let hidden: Vec<Rect> = [Rect { left: 10, top: 10, right: 50, bottom: 50 }]
+    assert point_hidden(hidden, Point { x: 10, y: 49 }) && !point_hidden(hidden, Point { x: 50, y: 20 })
+    assert touches_hidden(hidden, Rect { left: 0, top: 0, right: 11, bottom: 11 }) && !touches_hidden(hidden, Rect { left: 50, top: 0, right: 90, bottom: 90 })
+    assert all_hidden(hidden, Rect { left: 20, top: 20, right: 30, bottom: 30 }) && !all_hidden(hidden, Rect { left: 20, top: 20, right: 60, bottom: 30 })
+    let t = Target { app: "notepad.exe", kind: KIND_EDIT, private: true }
+    assert judge_click(.Guarded, t) is .Refuse { .. } && judge_text(.Guarded, t, "hi") is .Refuse { .. }
+    assert judge_chord(.Guarded, t, Chord { keys: [VK_TAB] }) is .Refuse { .. }
+}
+
+test "the log leaves out typed text, secrets and the end of web addresses" {
+    let typed = Step { action: "type", text: .Some("my diary") }
+    assert logged_step(typed, "the person declined: type: my diary. Do not try it another way") == "the person declined: type text. Do not try it another way"
+    let page = Step { action: "open", url: .Some("https://me:pw@example.com/a?token=1#x") }
+    assert logged_step(page, "open https://me:pw@example.com/a?token=1#x") == "open https://example.com/a"
+    assert bare_url("https://example.com") == "https://example.com" && bare_url("https://example.com/@me") == "https://example.com/@me"
+    assert !log_line("click button \"4111 1111 1111 1111\"").contains("4111")
+    assert log_line("one\ntwo") == "one two"
+}
+
+test "a long log keeps its newer lines whole" {
+    assert newer_half("first\nsecond\nthird\n") == "third\n"
+    assert newer_half("") == "" && newer_half("only one line") == ""
+}

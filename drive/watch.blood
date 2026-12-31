@@ -6,6 +6,8 @@ pub struct Watched {
     /// The part to compare, counted from the window's corner.
     pub part: Option<Rect>
     pub minutes: u64
+    /// Private parts of the desktop.
+    pub private: Vec<Rect> = []
 }
 
 pub enum WatchCue {
@@ -62,6 +64,9 @@ pub fn differs(a: [u8], b: [u8]) -> bool {
 pub fn Watched.picture(w: Watched) -> (Vec<u8>, Rect) needs { Win } fails { Failed } {
     if is_protected(app_of(w.window)) { fail Failed { why: "that window is protected" } }
     let (pixels, whole): (Vec<u8>, Rect) = snapshot(w.window)?
+    let place = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let _ = Win.window_rect(w.window, mut place)
+    for h in w.private { black_out(mut pixels, place, h) }
     let .Some(part) = w.part else { return (pixels, whole) }
     let cut: Rect = part.intersect(whole)
     if cut.is_empty() { fail Failed { why: "the watched part is no longer inside its window" } }

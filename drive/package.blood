@@ -37,6 +37,7 @@ Package {
             "SystemParametersInfoW",
             "GetForegroundWindow",
             "GetLastInputInfo",
+            "GetLocalTime",
             "GetSystemMetrics",
             "GetTickCount64",
             "GetTopWindow",

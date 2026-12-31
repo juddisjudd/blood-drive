@@ -1,0 +1,69 @@
+/// Lets the person draw a private area with the mouse, on any monitor.
+namespace blood_talk
+
+@derive(Copy)
+pub struct Pick {
+    /// The monitor under the pointer, and how many pixels one layout point covers there.
+    pub screen: Area = Area { left: 0, top: 0, right: 0, bottom: 0 }
+    pub scale: f32 = 1.0
+    /// Whether the click that started this is over.
+    pub ready: bool = false
+    pub from: Option<Dot> = .None
+    pub at: Dot = Dot { x: 0, y: 0 }
+}
+
+/// A smaller drag is a slip.
+priv const LEAST_SIDE: i32 = 12
+pub const MOST_AREAS: u64 = 12
+
+/// The rectangle drawn so far, kept inside the monitor.
+pub fn Pick.area(p: Pick) -> Option<Area> {
+    let .Some(from) = p.from else { return .None }
+    .Some(Area {
+        left: std.num.max(std.num.min(from.x, p.at.x), p.screen.left), top: std.num.max(std.num.min(from.y, p.at.y), p.screen.top),
+        right: std.num.min(std.num.max(from.x, p.at.x) + 1, p.screen.right), bottom: std.num.min(std.num.max(from.y, p.at.y) + 1, p.screen.bottom),
+    })
+}
+
+/// Takes the mouse's state. Returns the area once the person lets go.
+pub fn Pick.follow(mut p: Pick, down: bool, at: Dot) -> Option<Area> {
+    p.at = at
+    if !p.ready {
+        p.ready = !down
+        return .None
+    }
+    if down {
+        if p.from is .None { p.from = .Some(at) }
+        return .None
+    }
+    let drawn: Option<Area> = p.area()
+    p.from = .None
+    let .Some(a) = drawn else { return .None }
+    if a.right - a.left < LEAST_SIDE || a.bottom - a.top < LEAST_SIDE { .None } else { .Some(a) }
+}
+
+pub fn draw_veil(b: Bar, mut v: ui.View<Msg>) {
+    let .Some(p) = b.pick else { return }
+    v.stack("veil", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.45)) }), w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..b.settings.private_areas.len() { veil_box(mut v, i, p, b.settings.private_areas[i], false) }
+        if p.area() is .Some(a) { veil_box(mut v, b.settings.private_areas.len(), p, a, true) }
+        v.col("help", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 48.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let plate = v.style(ui.Style { bg: .Some(blood_paint.ground()), radius: 10.0, border_w: 1.0, border: .Some(blood_paint.rim()), pad: ui.Insets.xy(18.0, 12.0) })
+            v.row("plate", ui.Box { style: plate, w: .Hug, h: .Hug }) { mut v =>
+                v.text("words", "Drag over the part to hide. Press Esc to cancel.", v.style(blood_paint.text(blood_paint.bright(), 15.0, blood_paint.MEDIUM)))
+            }
+        }
+    }
+}
+
+priv fn veil_box(mut v: ui.View<Msg>, i: u64, p: Pick, a: Area, new: bool) {
+    let left: i32 = std.num.max(a.left, p.screen.left)
+    let top: i32 = std.num.max(a.top, p.screen.top)
+    let w: i32 = std.num.min(a.right, p.screen.right) - left
+    let h: i32 = std.num.min(a.bottom, p.screen.bottom) - top
+    if w <= 0 || h <= 0 { return }
+    v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (left - p.screen.left).to_f32() / p.scale, top: (top - p.screen.top).to_f32() / p.scale, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let face = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.7)), border_w: 2.0, border: .Some(if new { blood_paint.crimson() } else { blood_paint.quiet() }) })
+        v.col("box", ui.Box { style: face, w: .Fixed { pt: w.to_f32() / p.scale }, h: .Fixed { pt: h.to_f32() / p.scale } }) { mut _v => }
+    }
+}

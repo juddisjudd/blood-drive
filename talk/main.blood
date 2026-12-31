@@ -107,6 +107,7 @@ pub struct Places {
 
 priv fn Places.voice(p: Places) -> str { "${p.home}\\voice" }
 priv fn Places.notebook(p: Places) -> str { "${p.home}\\memory.json" }
+priv fn Places.log(p: Places) -> str { "${p.home}\\activity.txt" }
 priv fn Places.settings(p: Places) -> str { "${p.home}\\settings.json" }
 
 priv fn Settings.voice(s: Settings) -> VoiceChoice { VoiceChoice { natural: s.natural, speaker: s.speaker.clone(), pace: s.pace } }
@@ -142,7 +143,16 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
             let _ = Desk.set_foreground(return_to)
             return_to = 0
         },
-        .Save => { let _ = try std.sys.Fs.write_atomic(p.settings(), std.bytes.of_str(s.to_text()).view_of()) }
+        .Save => if (try std.sys.Fs.write_atomic(p.settings(), std.bytes.of_str(s.to_text()).view_of())) is .Err(_) {
+            let _ = t.news.try_send(.Stray { why: "The settings could not be saved, so the last change does not count" })
+        },
+        .OpenLog => {
+            if !(std.sys.Fs.exists(p.log()) ?? false) { let _ = try std.sys.Fs.write_atomic(p.log(), std.bytes.of_str("").view_of()) }
+            open_target(p.log(), "")
+        }
+        .ClearLog => if (std.sys.Fs.exists(p.log()) ?? true) && (try std.sys.Fs.remove(p.log())) is .Err(_) {
+            let _ = t.news.try_send(.Stray { why: "The activity log could not be cleared" })
+        },
         .UseAssistant => { let _ = t.brain.try_send(.Use { assistant: s.assistant, model: s.model() }) }
         .UseVoice => { let _ = t.mouth.try_send(.Use { voice: s.voice() }) }
         .CheckUpdate => { let _ = t.update.try_send(.Check) }
@@ -211,6 +221,27 @@ priv fn Drag.poll(mut d: Drag, mut b: Bar, middle: Dot) -> bool needs { Desk } {
     was && !d.moving
 }
 
+/// Follows the mouse while the person draws a private area.
+priv fn Bar.poll_pick(mut b: Bar, mut out: Vec<Wish>) needs { Desk } {
+    let .Some(p) = b.pick else { return }
+    if down(ESCAPE) { return b.end_pick(.None, mut out) }
+    let at = Dot { x: 0, y: 0 }
+    if Desk.pointer(mut at) == 0 { return }
+    let next: Pick = p
+    if next.from is .None {
+        let info = MonitorInfo { size: 40, screen: next.screen, free: next.screen, flags: 0 }
+        let monitor: u64 = Desk.monitor_at(packed(at), 2)
+        let _ = Desk.monitor_info(monitor, mut info)
+        let (dpi, other): (u32, u32) = (96, 96)
+        let _ = Desk.monitor_dpi(monitor, 0, mut dpi, mut other)
+        next.screen = info.screen
+        next.scale = std.num.max(dpi, 48).to_f32() / 96.0
+    }
+    let done: Option<Area> = next.follow(down(if Desk.metric(23) != 0 { 2 } else { 1 }), at)
+    b.pick = .Some(next)
+    if done is .Some(_) { b.end_pick(done, mut out) }
+}
+
 priv fn open_runner(assets: str) -> ui.app.Runner<Pane, Msg> needs { ui.WindowHost } {
     let r = ui.app.Runner.open<Pane, Msg>()
     r.set_quit_policy(.Explicit)
@@ -240,7 +271,10 @@ priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden
         b.now = Desk.tick()
         keys.poll(mut b, b.now, mut wishes)
         if b.settle() || b.tire(mut wishes) { r.invalidate_all() }
-        if drag.poll(mut b, middle) {
+        if b.pick is .Some(_) {
+            b.poll_pick(mut wishes)
+            r.invalidate_all()
+        } else if drag.poll(mut b, middle) {
             b.settings.spot = .Some(middle)
             wishes.push(.Save)
         }
@@ -284,6 +318,12 @@ priv fn look_around(p: Places, packaged: bool) -> Panel needs { Registry, std.sy
     let found: Vec<bool> = []
     for a in assistants() { found.push(!(std.sys.which(a.program(), .BinaryOnly) is .None)) }
     Panel { found, packaged, startup: starts_with_windows(p.program), voice: if voice_installed(p.voice()) { .Installed } else { .Missing { why: "" } } }
+}
+
+priv fn scale_there() -> f32 needs { Desk } {
+    let (dpi, other): (u32, u32) = (96, 96)
+    let _ = Desk.monitor_dpi(Desk.monitor_at(0, 1), 0, mut dpi, mut other)
+    dpi.to_f32() / 96.0
 }
 
 /// Shows each state of the bar and its settings in turn, without the microphone or an assistant.
@@ -365,6 +405,15 @@ priv fn rehearse(assets: str) needs { Desk, ui.WindowHost } {
                 b.panel.packaged = true
                 b.panel.page = .About
                 b.panel.update = .Found { version: "9.9.9" }
+            }
+            14 => {
+                b.panel.page = .Privacy
+                b.settings.log = true
+                b.settings.private_areas = [Area { left: 200, top: 700, right: 900, bottom: 1000 }]
+            }
+            15 => {
+                b.panel.open = false
+                b.pick = .Some(Pick { screen: Area { left: 0, top: 0, right: Desk.metric(0), bottom: Desk.metric(1) }, scale: scale_there(), from: .Some(Dot { x: 1000, y: 300 }), at: Dot { x: 1500, y: 600 } })
             }
             _ => return,
         }
@@ -549,7 +598,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         std.sys.Fs.make_dir_all(p.voice())?
         let saved: Option<str> = try std.sys.Fs.read_text(p.settings())
         let settings: Settings = read_settings(saved ?? "")
-        let launch = Launch { driver: driver.clone(), folder: work.clone(), opencode_env: opencode_env(), notebook: p.notebook() }
+        let launch = Launch { driver: driver.clone(), home: p.home.clone(), folder: work.clone(), opencode_env: opencode_env(), notebook: p.notebook() }
         let t = Threads {
             ears: std.sync.Channel.unbounded<EarsCue>(), brain: std.sync.Channel.unbounded<BrainCue>(),
             mouth: std.sync.Channel.unbounded<MouthCue>(), quick: std.sync.Channel.unbounded<QuickCue>(), news: std.sync.Channel.unbounded<News>(), fetch: std.sync.Channel.unbounded<FetchCue>(),
@@ -563,7 +612,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         scope {
             let ears = fork { run_ears(t.ears, t.news, speech, settings.wake, settings.habit, tape) }
             let brain = fork { run_brain(t.brain, t.news, launch, settings.assistant, settings.model(), settings.remember) }
-            let quick = fork { run_quick(t.quick, t.news, driver) }
+            let quick = fork { run_quick(t.quick, t.news, driver, p.home) }
             let mouth = fork { run_mouth(t.mouth, t.news, p.voice(), settings.voice()) }
             let fetch = fork { run_fetch(t.fetch, t.news, p.voice(), tools) }
             let tray = fork { run_tray(t.news) }

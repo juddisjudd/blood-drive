@@ -103,6 +103,9 @@ pub struct Desk {
     pub view: Option<View>
     pub made: u64
     pub past: Past
+    /// The folder with the app's settings, and what they say about privacy.
+    pub home: str
+    pub care: Care = Care {}
     /// Whether the Blood Drive app started this server and can be called back.
     pub app: bool = false
     pub watched: Option<Watched> = .None
@@ -110,15 +113,25 @@ pub struct Desk {
 
 priv fn say(why: str) -> Failed { Failed { why: why.clone() } }
 
+priv fn Desk.note(d: Desk, what: str) needs { Win, std.sys.Fs } { d.care.note(d.home, what) }
+
+/// The title of a window, unless all of the window is private.
+priv fn Desk.shown_title(d: Desk, area: Rect, title: str) -> str {
+    if all_hidden(d.care.hidden, area) { "(private)" } else { title.clone() }
+}
+
 /// Takes a picture of `area`, keeps it as the latest view and returns it to the client.
-priv fn Desk.show(mut d: Desk, area: Rect, note: str) -> mcp.Tool.Result needs { Win } fails { Failed } {
+priv fn Desk.show(mut d: Desk, area: Rect, note: str) -> mcp.Tool.Result needs { Win, std.sys.Fs } fails { Failed } {
+    d.care = read_care(d.home)?
     let front: u64 = Win.foreground()
-    let (pixels, hidden) = safe_capture(area)?
+    let (pixels, hidden) = safe_capture(area, d.care.hidden)?
     let picture: Size = fit(Size { w: area.width().to_u32(), h: area.height().to_u32() })
     let jpeg: Vec<u8> = encode(pixels, area, picture)?
     d.made += 1
-    let text: str = "${note}View ${d.made}: ${picture.w}x${picture.h} pixels. Front window: ${app_of(front)} \"${title_of(front)}\"."
+    let text: str = "${note}View ${d.made}: ${picture.w}x${picture.h} pixels. Front window: ${app_of(front)} \"${d.shown_title(area_of(front), title_of(front))}\"."
     if hidden > 0 { text.push(" $hidden protected window(s) are painted black.") }
+    if touches_hidden(d.care.hidden, area) { text.push(" The person keeps a part of the screen private. It is black, and you cannot use it.") }
+    d.note("took a picture of the screen")
     d.view = .Some(View { id: d.made, source: area, picture, pixels, front, mode: d.mode })
     mcp.Tool.Result {
         content: [
@@ -139,12 +152,13 @@ priv fn zoomed(v: View, z: Zoom) -> Rect fails { Failed } {
 }
 
 /// The watched window by itself. It may be covered, so it is not a view to click in.
-priv fn Desk.look_watched(mut d: Desk, l: Lines) -> mcp.Tool.Result needs { Win } fails { Failed } {
+priv fn Desk.look_watched(mut d: Desk, l: Lines) -> mcp.Tool.Result needs { Win, std.sys.Fs } fails { Failed } {
     let .Some(w) = d.watched else { fail say("nothing is being watched") }
     let over: str = ""
     while l.ended.try_recv() is .Ok(why) { over = why }
     let state: str = if over.is_empty() { "The watch goes on. To end it, call watch with {\"stop\":true}." } else { "The watch has ended, because $over." }
-    let shot: (Vec<u8>, Rect) = match (try w.picture()) {
+    let now = Watched { window: w.window, part: w.part, minutes: w.minutes, private: d.care.hidden.clone() }
+    let shot: (Vec<u8>, Rect) = match (try now.picture()) {
         .Ok(p) => p,
         .Err(e) => {
             if !over.is_empty() { d.watched = .None }
@@ -154,12 +168,13 @@ priv fn Desk.look_watched(mut d: Desk, l: Lines) -> mcp.Tool.Result needs { Win 
     let (pixels, area) = shot
     let picture: Size = fit(Size { w: area.width().to_u32(), h: area.height().to_u32() })
     let jpeg: Vec<u8> = encode(pixels, area, picture)?
-    let text: str = "The watched window now, ${app_of(w.window)} \"${title_of(w.window)}\". $state You cannot click in this picture. Call look first if you have to act."
+    let text: str = "The watched window now, ${app_of(w.window)} \"${d.shown_title(area_of(w.window), title_of(w.window))}\". $state You cannot click in this picture. Call look first if you have to act."
+    d.note("took a picture of the watched window, ${app_of(w.window)}")
     if !over.is_empty() { d.watched = .None }
     mcp.Tool.Result { content: [.Text(text), .Image { data_base64: std.enc.base64_str(jpeg, .Standard), mime_type: "image/jpeg" }] }
 }
 
-priv fn Desk.watch(mut d: Desk, l: Lines, args: WatchArgs) -> str needs { Win } fails { Failed } {
+priv fn Desk.watch(mut d: Desk, l: Lines, args: WatchArgs) -> str needs { Win, std.sys.Fs } fails { Failed } {
     if args.stop ?? false {
         d.watched = .None
         l.watch_cue(.Stop)
@@ -179,15 +194,16 @@ priv fn Desk.watch(mut d: Desk, l: Lines, args: WatchArgs) -> str needs { Win } 
         part = .Some(Rect { left: a.left - whole.left, top: a.top - whole.top, right: a.right - whole.left, bottom: a.bottom - whole.top })
     }
     let minutes: u64 = std.num.clamp(args.minutes ?? USUAL_MINUTES, 1, MOST_MINUTES)
-    let watched = Watched { window, part, minutes }
+    let watched = Watched { window, part, minutes, private: d.care.hidden.clone() }
     let _ = watched.picture()?
     while l.ended.try_recv() is .Ok(_) {}
-    l.watch_cue(.Start { watched: Watched { window, part, minutes } })
+    l.watch_cue(.Start { watched: Watched { window, part, minutes, private: d.care.hidden.clone() } })
     d.watched = .Some(move watched)
+    d.note("started to watch $app")
     "Watching $app for up to $minutes minutes. Now answer the person and end your turn. You get a message that starts with [watch] when something changes there. To end the watch, call watch with {\"stop\":true}."
 }
 
-priv fn Desk.look(mut d: Desk, args: LookArgs) -> mcp.Tool.Result needs { Win } fails { Failed } {
+priv fn Desk.look(mut d: Desk, args: LookArgs) -> mcp.Tool.Result needs { Win, std.sys.Fs } fails { Failed } {
     if args.zoom is .Some(z) {
         let area: Rect = match d.view {
             .Some(v) => zoomed(v, z)?,
@@ -202,13 +218,15 @@ priv fn Desk.look(mut d: Desk, args: LookArgs) -> mcp.Tool.Result needs { Win } 
     fail say("there is no such screen. Call status to list them")
 }
 
-priv fn Desk.controls(d: Desk, args: ControlsArgs) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+priv fn Desk.controls(d: Desk, args: ControlsArgs) -> str needs { Win, Com, std.sys.Fs, std.Unsafe } fails { Failed } {
     let .Some(v) = d.view else { fail say("call look first") }
     if args.view != v.id { fail say("view ${args.view} is old. The latest is ${v.id}") }
     let app: str = app_of(v.front)
     if is_protected(app) { fail say("$app is protected") }
     let out: str = ""
+    d.note("read the names of the controls in $app")
     for c in d.reader.controls(v.front, v.source) {
+        if touches_hidden(d.care.hidden, c.area) { continue }
         let .Some(p) = desktop_to_image(c.area.center(), v.picture, v.source) else { continue }
         let state: str = if c.enabled { "" } else { " (disabled)" }
         out.push("${p.x},${p.y} ${kind_name(c.kind)} \"${c.label}\"$state\n")
@@ -226,7 +244,7 @@ priv fn Desk.status(d: Desk) -> str needs { Win } {
     out.push("Windows, front to back:\n")
     for w in windows() {
         if w.title.is_empty() { continue }
-        let title: str = if is_protected(w.app) { "(protected)" } else { w.title.clone() }
+        let title: str = if is_protected(w.app) { "(protected)" } else { d.shown_title(w.area, w.title) }
         out.push("  ${w.id} ${w.app} \"$title\"\n")
     }
     out
@@ -266,7 +284,7 @@ priv fn screen_of(area: Rect) -> Rect needs { Win } {
     area
 }
 
-priv fn Desk.act(mut d: Desk, l: Lines, args: ActArgs) -> mcp.Tool.Result needs { Win, Com, std.Unsafe } fails { Failed } {
+priv fn Desk.act(mut d: Desk, l: Lines, args: ActArgs) -> mcp.Tool.Result needs { Win, Com, std.sys.Fs, std.Unsafe } fails { Failed } {
     if args.steps.is_empty() || args.steps.len() > MAX_STEPS { fail say("send 1 to $MAX_STEPS steps") }
     let report: str = ""
     let problem: str = ""
@@ -280,15 +298,21 @@ priv fn Desk.act(mut d: Desk, l: Lines, args: ActArgs) -> mcp.Tool.Result needs 
             if view != v.id { fail say("view $view is old. The latest is ${v.id}. Nothing was sent") }
             if v.mode is .Look { fail say("Blood Drive is in look mode, so it cannot send input") }
             let hands: Hands = Hands.take(v.front, d.past)?
+            hands.private = d.care.hidden.clone()
             l.tell(.Screen { area: screen_of(v.source) })
             l.tell(.Working { on: true })
             defer l.tell(.Working { on: false })
             for i in 0..args.steps.len() {
+                let app: str = app_of(Win.foreground())
+                hands.allowed = false
                 try {
-                    report.push("${i + 1}. done: ${hands.run(d.reader, l, v, args.steps[i])?}\n")
+                    let did: str = hands.run(d.reader, l, v, args.steps[i])?
+                    report.push("${i + 1}. done: $did\n")
+                    d.note("$app: ${logged_step(args.steps[i], did)}${if hands.allowed { ", which you allowed" } else { "" }}")
                 } catch {
                     Failed { why } => {
                         problem = "${i + 1}. stopped: $why\n"
+                        d.note("$app: ${args.steps[i].action} did not work, ${logged_step(args.steps[i], why)}")
                         if i + 1 < args.steps.len() { problem.push("Later steps were not sent.\n") }
                     }
                 }
@@ -311,8 +335,9 @@ priv fn Desk.act(mut d: Desk, l: Lines, args: ActArgs) -> mcp.Tool.Result needs 
     result
 }
 
-priv fn Desk.answer(mut d: Desk, l: Lines, call: mcp.Tool.Call) -> mcp.Tool.Result needs { Win, Com, std.Unsafe } {
+priv fn Desk.answer(mut d: Desk, l: Lines, call: mcp.Tool.Call) -> mcp.Tool.Result needs { Win, Com, std.sys.Fs, std.Unsafe } {
     try {
+        d.care = read_care(d.home)?
         match call.name {
             "look" => {
                 let args: LookArgs = call.decode<LookArgs>()?
@@ -353,7 +378,7 @@ priv fn tools(app: bool) -> Vec<mcp.Tool> fails { mcp.Error } {
     all
 }
 
-priv fn serve(mut d: Desk, l: Lines) -> u8 needs { std.sys.Stdio, Win, Com, std.Unsafe } {
+priv fn serve(mut d: Desk, l: Lines) -> u8 needs { std.sys.Stdio, std.sys.Fs, Win, Com, std.Unsafe } {
     try {
         let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools: tools(d.app)? })?
         let config = mcp.Session.Config { instructions: .Some(ABOUT.clone()), ..mcp.Session.Config.new("blood-drive", blood_paint.VERSION.clone()) }
@@ -382,7 +407,7 @@ priv fn doctor(d: Desk) -> u8 needs { std.sys.Stdio, Win } fails { std.sys.IoErr
     for s in screens() {
         try {
             let t0: u64 = Win.tick()
-            let (pixels, _) = safe_capture(s.area)?
+            let (pixels, _) = safe_capture(s.area, [])?
             let t1: u64 = Win.tick()
             let picture: Size = fit(Size { w: s.area.width().to_u32(), h: s.area.height().to_u32() })
             let jpeg: Vec<u8> = encode(pixels, s.area, picture)?
@@ -428,15 +453,16 @@ priv fn rehearse(l: Lines) -> u8 needs { Win } {
     0
 }
 
-priv const USAGE: str = "usage: blood-drive [doctor | demo | quick COMMAND] [--mode look|guarded|strict]
+priv const USAGE: str = "usage: blood-drive [doctor | demo | quick COMMAND] [--mode look|guarded|strict] [--home FOLDER]
 With no command, serves MCP on stdin and stdout."
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let mode: Mode = .Guarded
     let check: bool = false
     let demo: bool = false
     let app: bool = false
     let args: Vec<str> = std.os.args()
+    let home: str = "${std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "."}\\Blood Drive"
     let i: u64 = 0
     while i < args.len() {
         if args[i] == "quick" {
@@ -444,9 +470,15 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError
             provide { std.Unsafe } {
                 provide { Win, Com } {
                     start_windows()
-                    return if run_quick(Reader.start(), words) { 0 } else { 3 }
+                    let app: str = app_of(Win.foreground())
+                    if !run_quick(Reader.start(), words) { return 3 }
+                    if (try read_care(home)) is .Ok(care) { care.note(home, "$app: instant command, ${std.text.join(words, " ")}") }
+                    return 0
                 }
             }
+        } else if args[i] == "--home" && i + 1 < args.len() {
+            i += 1
+            home = args[i].clone()
         } else if args[i] == "--app" {
             app = true
         } else if args[i] == "doctor" {
@@ -465,14 +497,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError
     provide { std.Unsafe } {
         provide { Win, Com, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
             start_windows()
-            if check { return doctor(Desk { mode, reader: Reader.start(), view: .None, made: 0, past: Past {} })? }
+            if check { return doctor(Desk { mode, reader: Reader.start(), view: .None, made: 0, home: home.clone(), past: Past {} })? }
             let lines = Lines { show: std.sync.Channel.unbounded<Cue>(), answers: std.sync.Channel.unbounded<Answer>(), watch: std.sync.Channel.unbounded<WatchCue>(), ended: std.sync.Channel.unbounded<str>(), press: std.sync.Channel.unbounded<PressCue>(), pressed: std.sync.Channel.unbounded<bool>() }
             let code: u8 = 0
             scope {
                 let server = fork {
                     let stuck: bool = false
                     let done: u8 = if demo { rehearse(lines) } else {
-                        let desk = Desk { mode, reader: Reader.start(), view: .None, made: 0, past: Past {}, app }
+                        let desk = Desk { mode, reader: Reader.start(), view: .None, made: 0, home: home.clone(), past: Past {}, app }
                         let result: u8 = serve(mut desk, lines)
                         stuck = desk.past.stuck
                         result

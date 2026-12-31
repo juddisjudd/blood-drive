@@ -3,7 +3,7 @@ namespace blood_talk
 
 /// A window cannot change whether it takes clicks, so the ones that let clicks through are separate.
 @derive(Copy, Eq, Show)
-pub enum Pane { Drop, Bubble, GhostDrop, GhostBubble, Typing, Settings }
+pub enum Pane { Drop, Bubble, GhostDrop, GhostBubble, Typing, Settings, Veil }
 
 pub const TITLE: str = "Blood Drive drop"
 pub const SETTINGS_TITLE: str = "Blood Drive settings"
@@ -128,6 +128,13 @@ pub fn bar_windows(b: Bar, floor: Floor, mut sh: ui.app.Shell<Pane, Msg>) {
             motion, screen_share_private: b.private,
         })
     }
+    if b.pick is .Some(p) {
+        let size = ui.Size { w: (p.screen.right - p.screen.left).to_f32() / p.scale, h: (p.screen.bottom - p.screen.top).to_f32() / p.scale }
+        sh.window_with(.Veil, "Blood Drive private area", ui.app.WindowSpec {
+            kind: .OverlayHud { size, origin: .Some(ui.app.Point.new(p.screen.left.to_f32(), p.screen.top.to_f32())), ignores_mouse: false, visible: size.w > 0.0 },
+            motion, screen_share_private: b.private,
+        })
+    }
     if b.panel.open {
         let room: f32 = floor.bottom - floor.top
         let tall: f32 = std.num.min(PANEL_H, room - 60.0)
@@ -145,6 +152,7 @@ pub fn bar_windows(b: Bar, floor: Floor, mut sh: ui.app.Shell<Pane, Msg>) {
 pub fn bar_draw(p: Pane, b: Bar, mut v: ui.View<Msg>) {
     match p {
         .Settings => draw_panel(b, mut v),
+        .Veil => draw_veil(b, mut v),
         .Drop | .GhostDrop => draw_drop(b, mut v),
         .Bubble | .GhostBubble => draw_bubble(b, mut v),
         .Typing => draw_field(b, mut v),

@@ -101,6 +101,7 @@ pub shareable extern service Win {
     fn known_folder(@ptr folder: [u8], flags: u32, token: u64, @ptr interface: [u8], mut out: u64) -> i32 = "SHGetKnownFolderItem"
     fn free(block: u64) = "CoTaskMemFree"
     fn text_len(text: u64) -> i32 = "lstrlenW"
+    fn local_time(@ptr mut out: [u16]) = "GetLocalTime"
     fn tick() -> u64 = "GetTickCount64"
     fn sleep(ms: u32) = "Sleep"
     fn dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"

@@ -45,7 +45,11 @@ pub struct Target {
     pub password: bool = false
     /// False when Windows could not say what is there.
     pub known: bool = true
+    /// Whether it lies in a part of the screen that the person keeps private.
+    pub private: bool = false
 }
+
+pub const PRIVATE_PART: str = "the person keeps that part of the screen private"
 
 pub const KIND_BUTTON: i32 = 50000
 pub const KIND_EDIT: i32 = 50004
@@ -176,6 +180,7 @@ priv fn common(mode: Mode, target: Target, action: str) -> Verdict {
     if is_protected(target.app) {
         return Verdict.Refuse { why: "${target.app} is protected. A person has to use it" }
     }
+    if target.private { return Verdict.Refuse { why: PRIVATE_PART } }
     if mode is .Strict { return Verdict.Ask { why: "strict mode asks before every action" } }
     if is_terminal(target.app) {
         return Verdict.Ask { why: "$action in a terminal can run commands or approve an agent's own prompts" }
@@ -204,6 +209,7 @@ pub fn judge_text(mode: Mode, target: Target, text: str) -> Verdict {
     if base is .Allow && text.contains("\n") && enter_sends(target) {
         return Verdict.Ask { why: "a line break here may send the message" }
     }
+    if base is .Allow && secret_in(text) is .Some(kind) { return Verdict.Ask { why: "the text looks like $kind" } }
     base
 }
 

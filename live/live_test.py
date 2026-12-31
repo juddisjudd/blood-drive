@@ -15,8 +15,8 @@ results = []
 
 
 class Server:
-    def __init__(self, *args):
-        self.p = subprocess.Popen([EXE, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+    def __init__(self, home, *args):
+        self.p = subprocess.Popen([EXE, "--home", home, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.n = 0
         self.info = self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live", "version": "1"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -84,7 +84,9 @@ def main(tmp):
     for name in ("TestWindow.exe", "KeePass.exe"):
         subprocess.run([CSC, "/nologo", "/target:winexe", f"/out:{tmp / name}", ROOT / "live/TestWindow.cs"], check=True)
     windows = [subprocess.Popen([tmp / "TestWindow.exe", state_file, "Blood Drive test window", "300"])]
-    s = Server()
+    home = tmp / "home"
+    home.mkdir()
+    s = Server(home)
     try:
         time.sleep(1.2)
         state = lambda: state_file.read_text().split("\n")
@@ -164,6 +166,9 @@ def main(tmp):
         view = s.view()[0]
         threading.Timer(0.6, nudge).start()
         text, _, error = s.call("act", view=view, steps=[{"action": "wait", "ms": 1500}, {"action": "click", **at("Count")}])
+        until = time.monotonic() + 1
+        while state()[0] != "2" and time.monotonic() < until:
+            time.sleep(0.05)
         check("a person can use the mouse while a button is pressed", not error and "without the mouse" in text and state()[0] == "2" and where()[0] > 990, (text, state(), where()))
         view = s.view()[0]
         text, _, error = s.call("act", view=view, steps=[{"action": "click", **at("Count")}])
@@ -193,7 +198,7 @@ def main(tmp):
 
         time.sleep(0.6)
         s.call("act", view=s.view()[0], steps=[{"action": "focus", "window": window}])
-        quick = lambda *words: subprocess.run([EXE, "quick", *words]).returncode
+        quick = lambda *words: subprocess.run([EXE, "--home", home, "quick", *words]).returncode
         user32.SetCursorPos(1000, 900)
         began = time.monotonic()
         code = quick("scroll-down")
@@ -216,6 +221,32 @@ def main(tmp):
         (ROOT / "build" / "zoom.jpg").write_bytes(picture)
         check("zoom returns a sharper picture", "View" in text, text)
 
+        corner = wintypes.RECT()
+        user32.GetWindowRect(wintypes.HWND(window), ctypes.byref(corner))
+        whole = [corner.left, corner.top, corner.right, corner.bottom]
+        (home / "settings.json").write_text(json.dumps({"private_areas": [whole], "activity_log": True}))
+        view, text, picture = s.view()
+        size = Image.open(io.BytesIO(picture)).size
+        scale = user32.GetSystemMetrics(0) / size[0]
+        dark = Image.open(io.BytesIO(picture)).convert("L").crop([int(n / scale) + d for n, d in zip(whole, (4, 4, -4, -4))])
+        check("a private area is black", dark.getextrema()[1] < 30 and "private" in text, (dark.getextrema(), text))
+        check("the controls in it are not listed", not {"Count", "Notes"} & set(spots(s.call("controls", view=view)[0])))
+        check("the title of a private window is hidden", "Blood Drive test window" not in s.call("status")[0] + text)
+        before = state()
+        text, _, error = s.call("act", view=view, steps=[{"action": "click", **at("Count")}])
+        check("a private area cannot be clicked", error and "private" in text and state()[0] == before[0], text)
+        text, _, error = s.call("act", view=s.view()[0], steps=[{"action": "type", "text": "hello"}])
+        check("a private text box cannot be typed into", error and state()[2] == before[2], text)
+        (home / "settings.json").write_text("{")
+        text, pictures, error = s.call("look")
+        check("damaged settings stop the pictures", error and not pictures, text)
+        (home / "settings.json").write_text(json.dumps({"activity_log": True}))
+        view = s.view()[0]
+        text, _, error = s.call("act", view=view, steps=[{"action": "click", **at("Notes")}, {"action": "type", "text": "my diary"}])
+        log = (home / "activity.txt").read_text(encoding="utf-8")
+        check("the log lists steps without the typed text", not error and "took a picture" in log and "type 8 characters" in log and "diary" not in log, log)
+        (home / "settings.json").unlink()
+
         windows.append(subprocess.Popen([tmp / "KeePass.exe", hidden_file, "Vault", "900"]))
         time.sleep(1.2)
         text = s.view()[1]
@@ -230,7 +261,7 @@ def main(tmp):
         shelf = user32.FindWindowW(None, "Blood Drive tray")
         user32.GetPropW.restype = ctypes.c_size_t
         seen = lambda: user32.GetPropW(wintypes.HWND(shelf), "BloodDriveSeen")
-        helper = Server("--app")
+        helper = Server(home, "--app")
         check("the app gets a sixth tool", "watch" in [t["name"] for t in helper.ask("tools/list", {})["tools"]])
         helper.view()
         text, _, error = helper.call("watch", window=window)
@@ -257,7 +288,7 @@ def main(tmp):
         helper.close()
         tray.destroy()
 
-        quiet = Server("--mode", "look")
+        quiet = Server(home, "--mode", "look")
         view = quiet.view()[0]
         text, _, error = quiet.call("act", view=view, steps=[{"action": "click", **at("Count")}])
         check("look mode never sends input", error and "look mode" in text, text)

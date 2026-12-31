@@ -1,0 +1,49 @@
+namespace blood_talk
+
+priv fn picking() -> Pick { Pick { screen: Area { left: 0, top: 0, right: 1000, bottom: 800 } } }
+
+test "an area is drawn in any direction and stays on its monitor" {
+    let p = picking()
+    assert p.follow(true, Dot { x: 5, y: 5 }) is .None && p.from is .None
+    assert p.follow(false, Dot { x: 5, y: 5 }) is .None
+    assert p.follow(true, Dot { x: 300, y: 200 }) is .None
+    assert p.follow(true, Dot { x: -40, y: 100 }) is .None
+    let done: Option<Area> = p.follow(false, Dot { x: -40, y: 100 })
+    assert done is .Some(a) && a.left == 0 && a.top == 100 && a.right == 301 && a.bottom == 201
+}
+
+test "a click without a drag hides nothing" {
+    let p = picking()
+    let _ = p.follow(false, Dot { x: 5, y: 5 })
+    let _ = p.follow(true, Dot { x: 5, y: 5 })
+    assert p.follow(false, Dot { x: 8, y: 5 }) is .None && p.from is .None
+}
+
+test "private areas and the log survive a round trip" {
+    let s = Settings { log: true, private_areas: [Area { left: -5, top: 1, right: 90, bottom: 80 }] }
+    let back: Settings = read_settings(s.to_text())
+    assert back.log && back.private_areas.len() == 1 && back.private_areas[0].left == -5 && back.private_areas[0].bottom == 80
+    let plain: Settings = read_settings("{}")
+    assert !plain.log && plain.private_areas.is_empty()
+}
+
+test "adding an area hides the settings, and removing one saves" {
+    let b = Bar { phase: .Idle, ears_ready: true, settings: Settings { private_areas: [Area { left: 0, top: 0, right: 50, bottom: 50 }] } }
+    b.panel.open = true
+    let out: Vec<Wish> = []
+    b.change(.AddArea, mut out)
+    assert b.pick is .Some(_) && !b.panel.open && out.is_empty()
+    b.end_pick(.Some(Area { left: 1, top: 2, right: 60, bottom: 70 }), mut out)
+    assert b.pick is .None && b.panel.open && b.settings.private_areas.len() == 2 && out[0] is .Save
+    b.change(.RemoveArea { index: 0 }, mut out)
+    assert b.settings.private_areas.len() == 1 && b.settings.private_areas[0].left == 1 && out[1] is .Save
+}
+
+test "the log is cleared only on the second press" {
+    let b = Bar {}
+    let out: Vec<Wish> = []
+    b.change(.ClearLog, mut out)
+    assert out.is_empty() && b.panel.sure
+    b.change(.ClearLog, mut out)
+    assert !b.panel.sure && out[0] is .ClearLog
+}

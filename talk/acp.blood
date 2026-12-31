@@ -11,6 +11,8 @@ pub struct Acp {
     pub driver: str
     pub folder: str
     pub model: str
+    /// The folder with the settings, which the server also reads.
+    pub home: str = ""
     pub session: str = ""
     pub ready: bool = false
     pub busy: bool = false
@@ -78,7 +80,7 @@ priv fn Acp.hear_answer(mut a: Acp, id: u64, v: std.json.Value, mut out: Vec<str
     }
     match id {
         HELLO => {
-            let server: str = "{\"name\":\"blood-drive\",\"command\":${std.json.encode(a.driver)},\"args\":[\"--app\"],\"env\":[]}"
+            let server: str = "{\"name\":\"blood-drive\",\"command\":${std.json.encode(a.driver)},\"args\":[\"--app\",\"--home\",${std.json.encode(a.home)}],\"env\":[]}"
             let extra: str = if a.assistant is .Antigravity { ",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${std.json.encode("$PROMPT\n$ONLY_OURS")}}}}" } else { "" }
             out.push(request(NEW_SESSION, "session/new", "{\"cwd\":${std.json.encode(a.folder)},\"mcpServers\":[$server]$extra}"))
         }

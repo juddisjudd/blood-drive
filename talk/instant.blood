@@ -14,13 +14,13 @@ pub enum QuickCue {
 }
 
 /// Runs short commands. Anything that does not fit the window in front goes to the assistant after all.
-pub fn run_quick(cues: std.sync.Channel<QuickCue>, news: std.sync.Channel<News>, driver: str) needs { std.sys.Process } {
+pub fn run_quick(cues: std.sync.Channel<QuickCue>, news: std.sync.Channel<News>, driver: str, home: str) needs { std.sys.Process } {
     loop {
         match cues.recv() catch { std.sync.ChannelClosed { .. } => return } {
             .Quit => return,
             .Run { id, command } => {
                 let c: std.sys.Command = std.sys.command(driver)
-                std.sys.arg(mut c, "quick")
+                for a in ["--home", home.clone(), "quick"] { std.sys.arg(mut c, a) }
                 for a in command { std.sys.arg(mut c, a) }
                 let ran: Option<std.sys.Output> = try std.sys.Process.run(c)
                 let done: bool = match ran {
