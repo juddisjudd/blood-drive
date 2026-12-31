@@ -10,13 +10,14 @@
 
 <a href="docs/blood-drive.mp4"><img src="docs/blood-drive.webp" width="820" alt="A night drive down a red road, past screens where Blood Drive turns on dark mode, points out a setting, and asks before it sends an email"></a>
 
-<sub>An illustration, drawn in code. Real tasks take longer. <a href="docs/blood-drive.mp4">Watch it with sound.</a></sub>
+<sub><a href="docs/blood-drive.mp4">Watch with sound</a></sub>
 
 </div>
 
-Blood Drive is a desktop assistant for Windows. Hold a key, say what you want, and it looks at your screen, clicks and types for you.
+Blood Drive is a desktop assistant for Windows. Say what you want, and it looks at your screen, clicks and types for you.
 It runs on Claude Code, Antigravity or OpenCode, through the login you already have.
 
+- **Just keep talking.** Say "Hey Blood Drive" once, then add to the job, change it, or say "undo that".
 - **Talk or type.** Your speech is turned into text on your PC. Sound never leaves it.
 - **See what it does.** The pointer turns red while Blood Drive uses your PC. Touch the mouse and it stops.
 - **Stay in charge.** It asks before it sends, buys or deletes something, and it never types into password fields.
@@ -24,7 +25,7 @@ It runs on Claude Code, Antigravity or OpenCode, through the login you already h
 - **Hear the answer.** Pick a Windows voice, or one of ten natural voices that run on your PC.
 
 > [!WARNING]
-> This is an early release. Close private windows first: the assistant's company receives pictures of your screen when it looks.
+> Early release. Your assistant's provider sees your screen, so close anything private.
 
 ## Install
 
@@ -41,11 +42,13 @@ Windows may warn about an unknown publisher, because the programs are not signed
 | Do this | To |
 |---|---|
 | Hold **right Ctrl** | Talk. Let go to send |
-| Click the red drop | Talk hands free. Click again to stop |
+| Say **"Hey Blood Drive"** | Start a hands-free conversation. Turn this on in the settings |
+| Say **"Stop"** or **"That's all"** | Stop the job, or end the conversation |
+| Click the red drop | Talk hands free. Click again to send, or to stop a job |
 | Right-click the drop | Type, open the settings, or quit |
 | Press **Esc** twice | Stop the assistant |
 
-You can also turn on "Hey Blood Drive" in the settings. The [guide](docs/guide.md) covers settings, safety and privacy in full.
+The [guide](docs/guide.md) covers settings, safety and privacy in full.
 
 ## Use it from Claude Code
 
