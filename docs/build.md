@@ -26,7 +26,9 @@ To see the notes first, tag the commit and run `uv run --no-project scripts/rele
 
 ## The film
 
-`film/blood_drive.blood` draws the video in the README as a 3D scene. `film/screens.py` draws the windows in it and `film/sound.py` makes the music,
-so no real desktop was recorded.
-The voices are Blood Drive's own natural voice. To render it again, set up [Bloodshot](https://github.com/anomalyco/bloodshot), uv and ffmpeg, and run
+The video in the README is a screen recording of Blood Drive using Windows Settings, Paint and Chrome.
+Long waits are sped up and labelled, and pauses between requests are cut. The requests and replies are spoken by Blood Drive's natural voices, and the replies are shortened.
+The red circle is redrawn, because Blood Drive hides its marks from recordings. The download is a test file.
+
+`film/` holds the first film, a 3D scene drawn in code. To render it to `build/film/`, set up [Bloodshot](https://github.com/anomalyco/bloodshot), uv and ffmpeg, and run
 `film/render.sh PATH_TO_BLOODSHOT`.

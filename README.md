@@ -8,7 +8,7 @@
 
 [Download](https://github.com/juddisjudd/blood-drive/releases/latest) &nbsp; [Guide](docs/guide.md) &nbsp; [Build it](docs/build.md) &nbsp; [Support](https://ko-fi.com/ohitsjudd)
 
-<a href="docs/blood-drive.mp4"><img src="docs/blood-drive.webp" width="820" alt="A night drive down a red road, past screens where Blood Drive turns on dark mode, points out a setting, and asks before it sends an email"></a>
+<a href="docs/blood-drive.mp4"><img src="docs/blood-drive.webp" width="820" alt="Blood Drive draws a red sports car in Paint, adds a sunset and birds, circles a post on X, and turns on dark mode in Windows Settings"></a>
 
 <sub><a href="docs/blood-drive.mp4">Watch with sound</a></sub>
 
