@@ -37,6 +37,8 @@ pub shareable extern service Desk {
     fn animations(action: u32, size: u32, mut on: u32, save: u32) -> i32 = "SystemParametersInfoW"
     fn set_dpi(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
     fn find(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn get_property(window: u64, @ptr name: [u16]) -> u64 = "GetPropW"
+    fn set_property(window: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
     fn restore_pointer(action: u32, size: u32, data: u64, save: u32) -> i32 = "SystemParametersInfoW"
 }
 
@@ -77,7 +79,10 @@ priv fn Keys.poll(mut k: Keys, mut b: Bar, now: u64, mut out: Vec<Wish>) needs {
     k.talking = held
     let escape: bool = down(ESCAPE)
     if escape && !k.escape {
-        if k.escaped != 0 && now < k.escaped + DOUBLE_PRESS_MS { b.stop(mut out) }
+        if k.escaped != 0 && now < k.escaped + DOUBLE_PRESS_MS {
+            b.stop(mut out)
+            b.close_chat(mut out)
+        }
         k.escaped = now
     }
     k.escape = escape
@@ -109,8 +114,11 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
         .Hear { hands_free } => { let _ = t.ears.try_send(.Start { hands_free }) }
         .StopHearing => { let _ = t.ears.try_send(.Finish) }
         .ForgetHearing => { let _ = t.ears.try_send(.Cancel) }
-        .Ask { text } => { let _ = t.brain.try_send(.Ask { text }) }
-        .Interrupt => { let _ = t.brain.try_send(.Interrupt) }
+        .Ask { text, manner } => { let _ = t.brain.try_send(.Ask { text, manner }) }
+        .Interrupt => {
+            stop_hands()
+            let _ = t.brain.try_send(.Interrupt)
+        }
         .Say { text } => { let _ = t.mouth.try_send(.Say { text }) }
         .Hush => { let _ = t.mouth.try_send(.Hush) }
         .TakeKeyboard { from } => return_to = if from != 0 { from } else { Desk.foreground() },
@@ -134,11 +142,19 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
         .Open { url } => open_target(url, ""),
         .Fetch => { let _ = t.fetch.try_send(.Start) }
         .Menu => { let _ = tell_tray(SHOW_MENU) }
+        .Chat { on } => { let _ = t.ears.try_send(.Chat { on }) }
         .Teach => { let _ = t.ears.try_send(.Teach) }
         .UseWake => { let _ = t.ears.try_send(.Wake { on: s.wake, habit: s.habit.clone() }) }
         .Startup { on } => start_with_windows(p.program, on),
         .StopFetching => { let _ = t.fetch.try_send(.Stop) }
     }
+}
+
+/// Stops the steps that `blood-drive.exe` is in the middle of. It reads this count before each one.
+priv fn stop_hands() needs { Desk } {
+    let window: u64 = Desk.find(0, std.sys.utf8_to_utf16_nul(TRAY_TITLE))
+    let name: Vec<u16> = std.sys.utf8_to_utf16_nul("BloodDriveStops")
+    if window != 0 { let _ = Desk.set_property(window, name, Desk.get_property(window, name) + 1) }
 }
 
 priv fn floor(spot: Option<Dot>) -> (Floor, Dot) needs { Desk } {
@@ -204,7 +220,7 @@ priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden
         let driving: bool = b.phase is .Thinking
         b.now = Desk.tick()
         keys.poll(mut b, b.now, mut wishes)
-        if b.settle() { r.invalidate_all() }
+        if b.settle() || b.tire(mut wishes) { r.invalidate_all() }
         if drag.poll(mut b, middle) {
             b.settings.spot = .Some(middle)
             wishes.push(.Save)
@@ -292,22 +308,29 @@ priv fn rehearse(assets: str) needs { Desk, ui.WindowHost } {
             6 => {
                 b.trouble = ""
                 b.panel.open = true
+                b.panel.page = .Voice
                 b.settings.natural = true
             }
             7 => b.panel.voice = .Fetching { done: 41_000_000 },
             8 => {
                 b.panel.voice = .Installed
                 b.settings.assistant = .Antigravity
+                b.panel.page = .Assistant
             }
             9 => b.panel.choosing = true,
             10 => {
                 b.panel.choosing = false
                 b.settings.wake = true
+                b.panel.page = .Listening
                 b.panel.lesson = .Some(LessonState { done: 1, heard: "Hey, what's up" })
             }
-            11 => b.panel.lesson = .None,
+            11 => {
+                b.panel.lesson = .None
+                b.panel.page = .App
+            }
             12 => {
                 b.panel.packaged = true
+                b.panel.page = .About
                 b.panel.update = .Found { version: "9.9.9" }
             }
             _ => return,
@@ -507,7 +530,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         scope {
             let ears = fork { run_ears(t.ears, t.news, speech, settings.wake, settings.habit, tape) }
             let brain = fork { run_brain(t.brain, t.news, launch, settings.assistant, settings.model()) }
-            let mouth = fork { run_mouth(t.mouth, p.voice(), settings.voice()) }
+            let mouth = fork { run_mouth(t.mouth, t.news, p.voice(), settings.voice()) }
             let fetch = fork { run_fetch(t.fetch, t.news, p.voice(), tools) }
             let tray = fork { run_tray(t.news) }
             let update = fork { run_update(t.update, t.news, place, settings.updates) }

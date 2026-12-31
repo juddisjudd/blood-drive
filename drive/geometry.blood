@@ -55,6 +55,58 @@ pub fn patch_around(p: Point, radius: i32, bounds: Rect) -> Rect {
     Rect { left: p.x - radius, top: p.y - radius, right: p.x + radius, bottom: p.y + radius }.intersect(bounds)
 }
 
+/// Points at most `gap` apart along the straight lines through `points`.
+pub fn along(points: Vec<Point>, gap: i32) -> Vec<Point> {
+    let out: Vec<Point> = []
+    if points.is_empty() { return out }
+    out.push(points[0])
+    for i in 1..points.len() {
+        let a: Point = points[i - 1]
+        let b: Point = points[i]
+        let far: i32 = std.num.max(distance_on(a.x, b.x), distance_on(a.y, b.y))
+        let parts: i32 = std.num.max((far + gap - 1) / gap, 1)
+        for k in 1..=parts { out.push(Point { x: a.x + (b.x - a.x) * k / parts, y: a.y + (b.y - a.y) * k / parts }) }
+    }
+    out
+}
+
+priv fn distance_on(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+
+/// A smooth curve through every point. It closes without a corner when the last point repeats the first.
+pub fn curve(points: Vec<Point>) -> Vec<Point> {
+    let n: u64 = points.len()
+    if n < 3 { return points.clone() }
+    let closed: bool = points[0] == points[n - 1]
+    let out: Vec<Point> = [points[0]]
+    for i in 0..n - 1 {
+        let before: Point = if i > 0 { points[i - 1] } else if closed { points[n - 2] } else { points[0] }
+        let after: Point = if i + 2 < n { points[i + 2] } else if closed { points[1] } else { points[n - 1] }
+        for k in 1..=CURVE_PARTS {
+            let t: f32 = k.to_f32() / CURVE_PARTS.to_f32()
+            out.push(Point {
+                x: bend(before.x.to_f32(), points[i].x.to_f32(), points[i + 1].x.to_f32(), after.x.to_f32(), t),
+                y: bend(before.y.to_f32(), points[i].y.to_f32(), points[i + 1].y.to_f32(), after.y.to_f32(), t),
+            })
+        }
+    }
+    out
+}
+
+priv const CURVE_PARTS: u64 = 12
+
+/// Catmull-Rom between `b` and `c`.
+priv fn bend(a: f32, b: f32, c: f32, d: f32, t: f32) -> i32 {
+    let v: f32 = 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
+    std.f32.round(v).to_i32()
+}
+
+/// The smallest rectangle that holds both, where an empty one holds nothing.
+pub fn Rect.join(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Rect { left: std.num.min(a.left, b.left), top: std.num.min(a.top, b.top), right: std.num.max(a.right, b.right), bottom: std.num.max(a.bottom, b.bottom) }
+}
+
 /// The largest size with the source's shape that fits both image limits. Never enlarges.
 pub fn fit(source: Size) -> Size {
     let w: u64 = source.w.to_u64()

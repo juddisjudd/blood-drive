@@ -17,6 +17,8 @@ pub struct Acp {
     pub waiting: Vec<str> = []
 }
 
+priv const ONLY_OURS: str = "Use only the blood-drive tools, with one exception: look and act save their picture as a file named media_0.jpg, and you see it only when you open that file with read_file. Open it after every look and every act. Never read any other file, and never use your other tools.
+The arguments of act look like this: {\"view\":3,\"steps\":[{\"action\":\"click\",\"x\":200,\"y\":90},{\"action\":\"draw\",\"points\":[[10,10],[40,25],[60,10]]},{\"action\":\"key\",\"keys\":\"ctrl+z\",\"count\":4}]}"
 priv const HELLO: u64 = 1
 priv const NEW_SESSION: u64 = 2
 priv const SET_MODEL: u64 = 3
@@ -76,7 +78,7 @@ priv fn Acp.hear_answer(mut a: Acp, id: u64, v: std.json.Value, mut out: Vec<str
     match id {
         HELLO => {
             let server: str = "{\"name\":\"blood-drive\",\"command\":${std.json.encode(a.driver)},\"args\":[],\"env\":[]}"
-            let extra: str = if a.assistant is .Antigravity { ",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${std.json.encode("$PROMPT\nUse only the blood-drive tools. Never use your own tools.")}}}}" } else { "" }
+            let extra: str = if a.assistant is .Antigravity { ",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${std.json.encode("$PROMPT\n$ONLY_OURS")}}}}" } else { "" }
             out.push(request(NEW_SESSION, "session/new", "{\"cwd\":${std.json.encode(a.folder)},\"mcpServers\":[$server]$extra}"))
         }
         NEW_SESSION => {
@@ -125,12 +127,12 @@ priv fn Acp.hear_update(mut a: Acp, u: std.json.Value, mut out: Vec<str>, mut ne
             if !text.is_empty() { news.push(.Reply { text }) }
         }
         "tool_call" => {
-            if a.assistant is .Antigravity && !own_tool(u) && !tool_manual(u) {
+            if a.assistant is .Antigravity && !own_tool(u) && !tool_manual(u) && !a.own_picture(u) {
                 out.push(a.cancel())
                 news.push(.Stray { why: "Antigravity tried to use its own ${word(u, "name")} tool, so Blood Drive stopped it" })
                 return
             }
-            if tool_manual(u) { return }
+            if tool_manual(u) || a.own_picture(u) { return }
             let name: str = if own_tool(u) { word(dig(u, "rawInput"), "ToolName") } else { word(u, "title").replace("blood-drive_", "") }
             news.push(.Doing { what: doing("mcp__blood-drive__$name") })
         }
@@ -147,6 +149,13 @@ priv fn own_tool(call: std.json.Value) -> bool {
 priv fn tool_manual(call: std.json.Value) -> bool {
     let path: str = word(dig(call, "rawInput"), "Path").replace("/", "\\")
     word(call, "name") == "read_file" && path.contains("\\.gemini\\antigravity-cli\\mcp\\blood-drive\\") && !path.contains("..")
+}
+
+/// Antigravity keeps the pictures from Blood Drive's tools in this conversation's folder and reads them from there.
+priv fn Acp.own_picture(a: Acp, call: std.json.Value) -> bool {
+    let path: str = word(dig(call, "rawInput"), "Path").replace("/", "\\")
+    let folder: str = "\\.gemini\\antigravity-cli\\brain\\${a.session}\\.system_generated\\steps\\"
+    word(call, "name") == "read_file" && !a.session.is_empty() && path.contains(folder) && path.contains("\\media_") && path.ends_with(".jpg") && !path.contains("..")
 }
 
 /// Allows Blood Drive's own tools and declines everything else.

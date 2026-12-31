@@ -17,7 +17,7 @@ Package {
             "CoCreateInstance", "CoTaskMemAlloc", "CoTaskMemFree", "CoInitializeEx",
             "GetAsyncKeyState", "GetForegroundWindow", "ShowWindow", "IsIconic", "SetForegroundWindow", "GetWindowThreadProcessId",
             "GetCurrentProcessId", "GetSystemMetrics", "GetTickCount64", "_putenv_s", "SetProcessDpiAwarenessContext",
-            "SystemParametersInfoW", "Sleep", "FindWindowW",
+            "SystemParametersInfoW", "Sleep", "FindWindowW", "GetPropW", "SetPropW",
             "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW", "DefWindowProcW", "PostMessageW", "GetMessageW", "DispatchMessageW",
             "RegisterWindowMessageW", "GetModuleHandleW", "LoadImageW", "DestroyIcon", "Shell_NotifyIconW", "ShellExecuteW", "CreatePopupMenu", "AppendMenuW",
             "DestroyMenu", "TrackPopupMenu", "GetCursorPos", "RegSetKeyValueW", "RegDeleteKeyValueW", "RegGetValueW", "blood_drive_tray_message",

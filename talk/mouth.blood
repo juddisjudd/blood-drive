@@ -4,6 +4,7 @@ pub shareable extern service Voice {
     fn com_start(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
     fn com_create(@ptr class: [u8], outer: u64, context: u32, @ptr interface: [u8], mut out: u64) -> i32 = "CoCreateInstance"
     @indirect fn speak(fp: u64, this: u64, @ptr text: [u16], flags: u32, stream: u64) -> i32
+    @indirect fn finish(fp: u64, this: u64, ms: u32) -> i32
     @indirect fn set_rate(fp: u64, this: u64, rate: i32) -> i32
 }
 
@@ -21,6 +22,7 @@ priv const INTERFACE_VOICE: [u8; 16] = [
 ]
 priv const SPEAK: u64 = 20
 priv const SET_RATE: u64 = 28
+priv const WAIT_DONE: u64 = 32
 // Asynchronous and never read as markup. HUSH also drops what is waiting.
 priv const SPEAK_NEXT: u32 = 0x11
 priv const SPEAK_HUSH: u32 = 0x13
@@ -46,6 +48,8 @@ priv fn Mouth.say(m: Mouth, text: str, flags: u32) needs { Voice, std.Unsafe } {
         let _ = Voice.speak(method(m.object, SPEAK), m.object, std.sys.utf8_to_utf16_nul(text), flags, 0)
     }
 }
+
+priv fn Mouth.talking(m: Mouth) -> bool needs { Voice, std.Unsafe } { m.object != 0 && Voice.finish(method(m.object, WAIT_DONE), m.object, 0) == 1 }
 
 /// Speaks one line to its end and says whether Windows could play it.
 pub fn try_voice(text: str) -> bool needs { Voice, std.Unsafe } {
@@ -220,18 +224,23 @@ priv fn make_sound(folder: str, voice: VoiceChoice, text: str, mut waiting: Vec<
     .Some(wav)
 }
 
-pub fn run_mouth(cues: std.sync.Channel<MouthCue>, folder: str, voice: VoiceChoice) needs { Voice, Sound, std.sys.Process, std.sys.Fs, std.Unsafe } {
+pub fn run_mouth(cues: std.sync.Channel<MouthCue>, news: std.sync.Channel<News>, folder: str, voice: VoiceChoice) needs { Voice, Sound, std.sys.Process, std.sys.Fs, std.Unsafe } {
     let choice: VoiceChoice = voice.clone()
     let m = Mouth.open(choice.pace)
     let player = Player {}
     let waiting: Vec<MouthCue> = []
+    let talking: bool = false
     loop {
         if waiting.is_empty() {
-            match cues.recv_timeout(500_000_000) {
+            match cues.recv_timeout(if talking { 60_000_000 } else { 500_000_000 }) {
                 .Ok(cue) => waiting.push(move cue),
                 .Err(e) => {
                     if e is .Closed { break }
                     player.clear_finished()
+                    if talking && !player.playing() && !m.talking() {
+                        talking = false
+                        let _ = news.try_send(.Speaking { on: false })
+                    }
                     continue
                 }
             }
@@ -240,6 +249,10 @@ pub fn run_mouth(cues: std.sync.Channel<MouthCue>, folder: str, voice: VoiceChoi
         waiting = drop_hushed(move waiting)
         match waiting.remove(0) ?? MouthCue.Hush {
             .Say { text } => {
+                if !talking {
+                    talking = true
+                    let _ = news.try_send(.Speaking { on: true })
+                }
                 let made: Option<Vec<u8>> = .None
                 let cut: bool = false
                 if choice.natural && voice_installed(folder) {
@@ -259,6 +272,8 @@ pub fn run_mouth(cues: std.sync.Channel<MouthCue>, folder: str, voice: VoiceChoi
             .Hush => {
                 m.say("", SPEAK_HUSH)
                 player.hush()
+                talking = false
+                let _ = news.try_send(.Speaking { on: false })
             }
             .Quit => break,
         }

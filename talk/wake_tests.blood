@@ -61,7 +61,12 @@ test "waking shows a hidden bar, and it hides again later" {
     b.now = 5_000
     let _ = b.settle()
     assert !b.hidden
+    b.learn(.Speaking { on: false }, mut out)
     b.now = 60_000
+    let _ = b.settle()
+    assert !b.hidden && b.tire(mut out)
+    let _ = b.settle()
+    b.now = 90_000
     let _ = b.settle()
     assert b.hidden
 }

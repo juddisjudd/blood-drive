@@ -1,0 +1,22 @@
+namespace blood_drive
+
+priv fn named(names: [str]) -> Vec<App> {
+    let out: Vec<App> = []
+    for n in names { out.push(App { name: n.clone(), id: "id" }) }
+    out
+}
+
+test "an app is found by the name people say" {
+    let apps: Vec<App> = named(["Paint 3D", "Uninstall Paint", "Paint", "Microsoft Edge", "Visual Studio Code", "Notepad++"])
+    assert best_app(apps, "paint") == .Some(2)
+    assert best_app(apps, "Edge") == .Some(3)
+    assert best_app(apps, " visual studio ") == .Some(4)
+    assert best_app(apps, "note") is .None
+    assert best_app(apps, "") is .None
+}
+
+test "only web addresses open as pages" {
+    assert web_page("https://example.com/a?b=c") && web_page("HTTP://example.com")
+    assert !web_page("file:///C:/Windows") && !web_page("C:\\Windows\\System32\\cmd.exe") && !web_page("ms-settings:")
+    assert !web_page("https://") && !web_page("https://example.com/a b")
+}

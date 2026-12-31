@@ -13,7 +13,23 @@ pub struct LessonState {
     pub heard: str = ""
 }
 
+@derive(Copy, Eq, Show)
+pub enum Page { Assistant, Listening, Voice, App, About }
+
+pub fn pages() -> [Page; 5] { [.Assistant, .Listening, .Voice, .App, .About] }
+
+pub fn Page.name(p: Page) -> str {
+    match p {
+        .Assistant => "Assistant",
+        .Listening => "Listening",
+        .Voice => "Voice",
+        .App => "App",
+        .About => "About",
+    }
+}
+
 pub struct Panel {
+    pub page: Page = .Assistant
     pub update: UpdateState = .Resting
     /// Whether this copy can replace its own files.
     pub packaged: bool = false
@@ -35,12 +51,14 @@ pub struct Panel {
 pub enum PanelMsg {
     Open
     Close
+    Page { page: Page }
     Assistant { pick: Assistant }
     Choose
     Model { id: str }
     Filter { change: ui.FieldChange }
     Startup
     Wake
+    Follow
     Teach
     SkipLesson
     Updates
@@ -57,8 +75,9 @@ pub enum PanelMsg {
     StopFetching
 }
 
-pub const PANEL_W: f32 = 520.0
-pub const PANEL_H: f32 = 1190.0
+pub const PANEL_W: f32 = 680.0
+pub const PANEL_H: f32 = 600.0
+priv const SIDE_W: f32 = 168.0
 
 pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
     match move m {
@@ -70,6 +89,11 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
         .Close => {
             b.panel.open = false
             b.end_lesson(mut out)
+            return
+        }
+        .Page { page } => {
+            b.panel.page = page
+            b.panel.choosing = false
             return
         }
         .Choose => {
@@ -91,6 +115,10 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
             b.panel.lesson = .None
             out.push(.UseWake)
             if b.settings.wake && b.settings.habit.level == 0.0 { b.teach(mut out) }
+        }
+        .Follow => {
+            b.settings.follow = !b.settings.follow
+            if !b.settings.follow { b.close_chat(mut out) }
         }
         .Updates => {
             b.settings.updates = !b.settings.updates
@@ -216,76 +244,122 @@ pub fn Bar.model_name(b: Bar) -> str {
 
 priv const ROW: f32 = 46.0
 
+/// Whether a page has news that the person has not opened yet.
+priv fn Bar.beckons(b: Bar, p: Page) -> bool { p is .About && b.panel.update is .Found { .. } }
+
 pub fn draw_panel(b: Bar, mut v: ui.View<Msg>) {
-    let page = v.style(ui.Style { bg: .Some(blood_paint.ground()) })
-    v.scroll("page", ui.Box { style: page, w: .Fill, h: .Fill, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 24.0 } }) { mut v =>
-        v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            heading(mut v, "who", "Assistant")
-            group(mut v, "assistants") { mut v =>
-                for i in 0..3 {
-                    let a: Assistant = assistants()[i]
-                    let found: bool = b.panel.found[i]
-                    if i > 0 { line(mut v, "line$i") }
-                    choice(mut v, a.name(), a.name(), if found { "" } else { "Not installed" }, a == b.settings.assistant, found, .Panel { change: .Assistant { pick: a } })
+    let whole = v.style(ui.Style { bg: .Some(blood_paint.ground()) })
+    v.row("settings", ui.Box { style: whole, w: .Fill, h: .Fill }) { mut v =>
+        let side = v.style(ui.Style { bg: .Some(blood_paint.raised()), pad: ui.Insets { left: 10.0, top: 16.0, right: 10.0, bottom: 16.0 } })
+        v.col("pages", ui.Box { style: side, w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 2.0 }) { mut v =>
+            for p in pages() { page_tab(mut v, p.name(), p == b.panel.page, b.beckons(p), .Panel { change: .Page { page: p } }) }
+        }
+        v.scroll(b.panel.page.name(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 24.0 } }) { mut v =>
+            v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                heading(mut v, "title", b.panel.page.name())
+                match b.panel.page {
+                    .Assistant => draw_assistant(b, mut v),
+                    .Listening => draw_listening(b, mut v),
+                    .Voice => draw_voice(b, mut v),
+                    .App => draw_app(b, mut v),
+                    .About => draw_about(b, mut v),
                 }
-                line(mut v, "line-model")
-                draw_model(b, mut v)
-            }
-            note(mut v, "note", b.settings.assistant.note())
-            v.spacer("space", .Fill, .Fixed { pt: 8.0 })
-            heading(mut v, "app", "App")
-            group(mut v, "app-rows") { mut v =>
-                toggle(mut v, "startup", "Start with Windows", b.panel.startup, .Panel { change: .Startup })
-                line(mut v, "line-through")
-                toggle(mut v, "through", "Let clicks pass through the drop", b.settings.through, .Panel { change: .Through })
-                if b.settings.spot is .Some(_) {
-                    line(mut v, "line-spot")
-                    v.row("spot", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
-                        v.text("name", "Drop position", v.style(name_style(true)))
-                        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-                        push_button(mut v, "reset", "Reset", false, .Panel { change: .ResetSpot })
-                    }
-                }
-                line(mut v, "line-wake")
-                toggle(mut v, "wake", "Listen for \"Hey Blood Drive\"", b.settings.wake, .Panel { change: .Wake })
-                if b.settings.wake {
-                    line(mut v, "line-lesson")
-                    draw_lesson(b, mut v)
-                }
-            }
-            if b.settings.through { note(mut v, "through-note", "Right-click the tray icon for the menu. To drag the drop, turn this off.") }
-            if b.settings.wake { note(mut v, "wake-note", "The microphone stays open. Sound is checked on this PC and is not saved or sent.") }
-            v.spacer("space-voice", .Fill, .Fixed { pt: 8.0 })
-            heading(mut v, "sound", "Voice")
-            group(mut v, "voice") { mut v =>
-                toggle(mut v, "aloud", "Read replies aloud", b.settings.aloud, .Panel { change: .Aloud })
-                line(mut v, "line-kind")
-                setting(mut v, "kind", "Style") { mut v =>
-                    segment(mut v, "windows", "Windows", !b.settings.natural, .Panel { change: .Natural { on: false } })
-                    segment(mut v, "natural", "Natural", b.settings.natural, .Panel { change: .Natural { on: true } })
-                }
-                line(mut v, "line-pace")
-                setting(mut v, "pace", "Speed") { mut v =>
-                    for (name, pace) in [("Slower", -1i64), ("Normal", 0i64), ("Faster", 1i64)] {
-                        segment(mut v, name, name, b.settings.pace == pace, .Panel { change: .Pace { pace } })
-                    }
-                }
-                if b.settings.natural && !(b.panel.voice is .Installed) {
-                    line(mut v, "line-fetch")
-                    draw_fetch(b, mut v)
-                }
-            }
-            if b.settings.natural && b.panel.voice is .Installed { draw_speakers(b, mut v) }
-            v.spacer("space-about", .Fill, .Fixed { pt: 8.0 })
-            heading(mut v, "about", "About")
-            group(mut v, "about-rows") { mut v =>
-                draw_version(b, mut v)
-                line(mut v, "line-updates")
-                toggle(mut v, "updates", "Check for updates", b.settings.updates, .Panel { change: .Updates })
-                line(mut v, "line-support")
-                link(mut v, "support", "Support this project", "Ko-fi", .Panel { change: .Support })
             }
         }
+    }
+}
+
+priv fn page_tab(mut v: ui.View<Msg>, name: str, on: bool, news: bool, move msg: Msg) {
+    v.stack(name, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 } }) { mut v =>
+        let face = v.style(ui.Style { bg: .Some(if on { blood_paint.lifted() } else { ui.Color.clear() }), radius: 8.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()) })
+        v.button_box("press", "", .Fill, .Fill, face, move msg)
+        v.describe_label(if news { "$name, update available" } else { name.clone() })
+        v.describe_radio(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text("name", name, v.style(name_style(on)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if news { dot(mut v, true) }
+        }
+    }
+}
+
+priv fn draw_assistant(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "assistants") { mut v =>
+        for i in 0..3 {
+            let a: Assistant = assistants()[i]
+            let found: bool = b.panel.found[i]
+            if i > 0 { line(mut v, "line$i") }
+            choice(mut v, a.name(), a.name(), if found { "" } else { "Not installed" }, a == b.settings.assistant, found, .Panel { change: .Assistant { pick: a } })
+        }
+        line(mut v, "line-model")
+        draw_model(b, mut v)
+    }
+    note(mut v, "note", b.settings.assistant.note())
+}
+
+priv fn draw_listening(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "wake-rows") { mut v =>
+        toggle(mut v, "wake", "Listen for \"Hey Blood Drive\"", b.settings.wake, .Panel { change: .Wake })
+        if b.settings.wake {
+            line(mut v, "line-lesson")
+            draw_lesson(b, mut v)
+        }
+    }
+    if b.settings.wake { note(mut v, "wake-note", "The microphone stays open. Sound is checked on this PC and is not saved or sent.") }
+    v.spacer("space", .Fill, .Fixed { pt: 4.0 })
+    group(mut v, "follow-rows") { mut v =>
+        toggle(mut v, "follow", "Keep listening during a conversation", b.settings.follow, .Panel { change: .Follow })
+    }
+    if b.settings.follow { note(mut v, "follow-note", "After a hands-free request, what you say goes to the assistant until ${CHAT_MS / 1_000} quiet seconds have passed. Say \"that's all\" to end sooner.") }
+}
+
+priv fn draw_voice(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "voice") { mut v =>
+        toggle(mut v, "aloud", "Read replies aloud", b.settings.aloud, .Panel { change: .Aloud })
+        line(mut v, "line-kind")
+        setting(mut v, "kind", "Style") { mut v =>
+            segment(mut v, "windows", "Windows", !b.settings.natural, .Panel { change: .Natural { on: false } })
+            segment(mut v, "natural", "Natural", b.settings.natural, .Panel { change: .Natural { on: true } })
+        }
+        line(mut v, "line-pace")
+        setting(mut v, "pace", "Speed") { mut v =>
+            for (name, pace) in [("Slower", -1i64), ("Normal", 0i64), ("Faster", 1i64)] {
+                segment(mut v, name, name, b.settings.pace == pace, .Panel { change: .Pace { pace } })
+            }
+        }
+        if b.settings.natural && !(b.panel.voice is .Installed) {
+            line(mut v, "line-fetch")
+            draw_fetch(b, mut v)
+        }
+    }
+    if b.settings.natural && b.panel.voice is .Installed { draw_speakers(b, mut v) }
+}
+
+priv fn draw_app(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "app-rows") { mut v =>
+        toggle(mut v, "startup", "Start with Windows", b.panel.startup, .Panel { change: .Startup })
+        line(mut v, "line-through")
+        toggle(mut v, "through", "Let clicks pass through the drop", b.settings.through, .Panel { change: .Through })
+        if b.settings.spot is .Some(_) {
+            line(mut v, "line-spot")
+            v.row("spot", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                v.text("name", "Drop position", v.style(name_style(true)))
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                push_button(mut v, "reset", "Reset", false, .Panel { change: .ResetSpot })
+            }
+        }
+    }
+    if b.settings.through { note(mut v, "through-note", "Right-click the tray icon for the menu. To drag the drop, turn this off.") }
+}
+
+priv fn draw_about(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "about-rows") { mut v =>
+        draw_version(b, mut v)
+        line(mut v, "line-updates")
+        toggle(mut v, "updates", "Check for updates", b.settings.updates, .Panel { change: .Updates })
+        line(mut v, "line-support")
+        link(mut v, "support", "Support this project", "Ko-fi", .Panel { change: .Support })
     }
 }
 

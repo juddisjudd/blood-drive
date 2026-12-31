@@ -1,0 +1,85 @@
+/// Finds apps by the names that the Start menu shows.
+namespace blood_drive
+
+pub struct App {
+    pub name: str
+    /// What Windows calls it inside `shell:AppsFolder`.
+    pub id: str
+}
+
+priv const FOLDER_APPS: [u8; 16] = [
+    0x8D, 0x50, 0x87, 0x1E, 0xC2, 0x89, 0xF0, 0x42, 0x8A, 0x7E, 0x64, 0x5A, 0x0F, 0x50, 0xCA, 0x58,
+]
+priv const HANDLER_ITEMS: [u8; 16] = [
+    0x19, 0x05, 0xF6, 0x94, 0x50, 0x28, 0x24, 0x49, 0xAA, 0x5A, 0xD1, 0x5E, 0x84, 0x86, 0x80, 0x39,
+]
+priv const INTERFACE_ITEM: [u8; 16] = [
+    0x1E, 0x6D, 0x82, 0x43, 0x18, 0xE7, 0xEE, 0x42, 0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE,
+]
+priv const INTERFACE_ITEMS: [u8; 16] = [
+    0x33, 0x90, 0x62, 0x70, 0x63, 0xE3, 0x28, 0x4A, 0xA5, 0x67, 0x0D, 0xB7, 0x80, 0x06, 0xE6, 0xD7,
+]
+// Method positions, read from ShObjIdl_core.h in the Windows 11 SDK.
+priv const BIND: u64 = 3
+priv const DISPLAY_NAME: u64 = 5
+priv const NEXT: u64 = 3
+priv const SHOWN_NAME: i32 = 0
+priv const INNER_NAME: i32 = -2147385343
+priv const MOST_APPS: u64 = 3_000
+
+priv fn name_in(item: u64, kind: i32) -> str needs { Win, Com, std.Unsafe } {
+    let text: u64 = 0
+    if Com.item(method(item, DISPLAY_NAME), item, kind, mut text) != 0 || text == 0 { return "" }
+    defer { Win.free(text) }
+    let len: u64 = std.num.min(Win.text_len(text).to_u64(), 1_000)
+    if len == 0 { return "" }
+    let units: Vec<u16> = Vec.filled(len, 0)
+    let _ = Win.copy_from(mut units, RawPtr.of(text), std.ffi.CSize.from_u64(len * 2))
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+/// Every app in the Start menu, installed from the Store or not.
+pub fn start_menu() -> Vec<App> needs { Win, Com, std.Unsafe } {
+    let out: Vec<App> = []
+    let folder: u64 = 0
+    if Win.known_folder(FOLDER_APPS, 0, 0, INTERFACE_ITEM, mut folder) != 0 || folder == 0 { return out }
+    defer { drop_object(folder) }
+    let items: u64 = 0
+    if Com.bind(method(folder, BIND), folder, 0, HANDLER_ITEMS, INTERFACE_ITEMS, mut items) != 0 || items == 0 { return out }
+    defer { drop_object(items) }
+    while out.len() < MOST_APPS {
+        let item: u64 = 0
+        let got: u32 = 0
+        if Com.next(method(items, NEXT), items, 1, mut item, mut got) != 0 || item == 0 { break }
+        out.push(App { name: name_in(item, SHOWN_NAME), id: name_in(item, INNER_NAME) })
+        drop_object(item)
+    }
+    out
+}
+
+/// The app that `wanted` most likely means: the same name first, then a name that begins with it, then one that holds it.
+pub fn best_app(apps: Vec<App>, wanted: str) -> Option<u64> {
+    let want: str = std.text.ascii_lower_str(wanted.trim())
+    if want.is_empty() { return .None }
+    let best: Option<u64> = .None
+    let score: u64 = 0
+    for i in 0..apps.len() {
+        let name: str = std.text.ascii_lower_str(apps[i].name)
+        if apps[i].id.is_empty() || name.len() > 500 { continue }
+        let kind: u64 = if name == want { 3 } else if name.starts_with("$want ") { 2 } else if " $name ".contains(" $want ") { 1 } else { continue }
+        // Among equals, the shortest name has the least that the person did not say.
+        let points: u64 = kind * 1_000 - name.len()
+        if points > score {
+            score = points
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Whether `url` is an ordinary web address.
+pub fn web_page(url: str) -> bool {
+    let low: str = std.text.ascii_lower_str(url)
+    for c in std.bytes.of_str(url) { if c <= 0x20 || c == '"' || c == 0x7F { return false } }
+    (low.starts_with("https://") && url.len() > 8) || (low.starts_with("http://") && url.len() > 7)
+}

@@ -60,9 +60,17 @@ Package {
             "SysFreeString",
             "SysStringLen",
             "WindowFromPoint",
+            "FindWindowW",
+            "GetPropW",
+            "timeBeginPeriod",
+            "timeEndPeriod",
+            "ShellExecuteW",
+            "SHGetKnownFolderItem",
+            "CoTaskMemFree",
+            "lstrlenW",
             "memcpy",
             "@indirect",
         ]
-        windows: Link { libs: ["user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shcore"] }
+        windows: Link { libs: ["user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shcore", "shell32", "winmm"] }
     }
 }

@@ -9,6 +9,9 @@ which leaves once you have had time to read it.
 |---|---|
 | Hold right Ctrl | Talk. Let go to send |
 | Say "Hey Blood Drive" | Talk hands free, if you turn it on in the settings. You can go on in one breath: "Hey Blood Drive, open my notes" |
+| Keep talking | Go on without the phrase. After a hands-free request the drop keeps a red ring, and you can add to the job, change it or ask for the next thing, even while it works or speaks |
+| Say "Stop" | Stop at once, in the middle of a step |
+| Say "That's all" | End the conversation. 20 quiet seconds do the same |
 | Click the drop | Talk hands free. A pause sends it. While the assistant works, a click stops it |
 | Right-click the drop or the tray icon | Type a request, show or hide the drop, open the settings, or quit |
 | Drag the drop | Move it, on any monitor. It stays there after a restart |
@@ -31,6 +34,7 @@ settings and the voice in another folder.
 - **Listen for "Hey Blood Drive".** Off by default. You say the phrase three times, so Blood Drive learns how the recognizer
   writes it for your voice and how loud you are. It keeps that text and one number, not the sound. The speech recognizer that
   is already loaded does the checking, and only when someone speaks.
+- **Keep listening during a conversation.** On by default. It starts with a hands-free request, never with right Ctrl.
 - **Read replies aloud.** On or off, with three speeds.
 - **Windows or natural voice.** The natural voice is optional: ten Phonon voices, a 76 MB download from the settings window
   or `blood-drive-talk.exe get-voice`. It runs on the processor, on this PC. Every file is checked against a fixed SHA-256.
@@ -49,7 +53,7 @@ Settings and the voice are in `%LOCALAPPDATA%\Blood Drive`. Delete that folder t
 | Antigravity | Blood Drive's tools. Other requests for permission are refused |
 
 Antigravity can read files on this PC without asking, and it has no setting that turns this off. Blood Drive cancels its turn
-as soon as it reports such a read. A very fast read could still finish first. Pick Claude or OpenCode if that matters to you.
+as soon as it reports such a read. The only files it may open are the pictures that Blood Drive took in the same conversation. A very fast read could still finish first. Pick Claude or OpenCode if that matters to you.
 
 ## Tools
 
@@ -57,7 +61,7 @@ as soon as it reports such a read. A very fast read could still finish first. Pi
 |---|---|
 | `look` | Takes a picture of one monitor, or zooms into the latest picture |
 | `controls` | Lists the front window's buttons, links and text boxes with positions |
-| `act` | Clicks, drags, scrolls, types, presses keys, switches windows |
+| `act` | Clicks, drags, draws curves, scrolls, types, presses keys, opens apps and web pages, switches windows. Up to 40 steps in one call |
 | `mark` | Draws circles, boxes, arrows and notes to show you something |
 | `status` | Lists monitors and windows |
 
@@ -78,6 +82,8 @@ Choose a server mode with `--mode`: `look` (no input), `guarded` (the default) o
 
 - Your voice is turned into text on this PC. Sound is never saved or sent. The microphone is open only while you talk,
   unless you turn on the wake phrase. Then it stays open, and what is said without the phrase is thrown away.
+- During a conversation, everything the microphone hears is written down and sent to the assistant, also when you talk to
+  someone else. The drop has a red ring for as long as that lasts. You can turn it off in the settings.
 - The text, and a picture of the whole monitor when the assistant looks, go to the company behind
   the assistant and model you picked. Close anything private first.
 - The check for updates tells GitHub your IP address, like any visit to a web page. You can turn it off.
@@ -88,6 +94,7 @@ Choose a server mode with `--mode`: `look` (no input), `guarded` (the default) o
 
 - Speech recognition and the natural voice are English only.
 - Anyone who says the wake phrase can start Blood Drive, and so can a video. It does not check who is speaking.
+- With loudspeakers, two-word remarks in the middle of a spoken reply can be missed. "Stop" is not.
 - The assistant starts after you finish talking, not while you talk.
 - The assistant sees separate pictures, not live video.
 - Risky buttons are found by their English names. Chat apps and sites are found from a fixed list.

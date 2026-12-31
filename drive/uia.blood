@@ -7,6 +7,8 @@ pub shareable extern service Com {
     @indirect fn get_i32(fp: u64, this: u64, mut out: i32) -> i32
     @indirect fn get_rect(fp: u64, this: u64, mut out: Rect) -> i32
     @indirect fn put_i32(fp: u64, this: u64, value: i32) -> i32
+    @indirect fn bind(fp: u64, this: u64, context: u64, @ptr handler: [u8], @ptr interface: [u8], mut out: u64) -> i32
+    @indirect fn next(fp: u64, this: u64, count: u32, mut item: u64, mut got: u32) -> i32
     @indirect fn item(fp: u64, this: u64, index: i32, mut out: u64) -> i32
     @indirect fn cached_from(fp: u64, this: u64, cache: u64, mut out: u64) -> i32
     @indirect fn cached_from_value(fp: u64, this: u64, value: u64, cache: u64, mut out: u64) -> i32
@@ -58,12 +60,12 @@ priv const CACHED_PROPERTIES: [i32; 6] = [30001, 30003, 30005, 30010, 30019, 300
 priv const MAX_NAME_UNITS: u64 = 300
 pub const MAX_CONTROLS: u64 = 200
 
-priv fn method(object: u64, index: u64) -> u64 needs { std.Unsafe } {
+pub fn method(object: u64, index: u64) -> u64 needs { std.Unsafe } {
     let table: u64 = std.ffi.Ptr.from_raw<u64>(object).read()
     std.ffi.Ptr.from_raw<u64>(table).read_at(index)
 }
 
-priv fn drop_object(object: u64) needs { Com, std.Unsafe } {
+pub fn drop_object(object: u64) needs { Com, std.Unsafe } {
     if object != 0 { let _ = Com.release(method(object, RELEASE), object) }
 }
 

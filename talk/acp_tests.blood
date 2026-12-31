@@ -62,6 +62,18 @@ test "antigravity is stopped when it reads a file" {
     assert manual.is_empty() && quiet.is_empty()
 }
 
+test "antigravity may open this conversation's pictures and no others" {
+    let a: Acp = talking(.Antigravity)
+    a.session = "abc-1"
+    let folder: str = "C:\\Users\\me\\.gemini\\antigravity-cli\\brain"
+    let (sent, news) = heard(mut a, read_call("$folder\\abc-1\\.system_generated\\steps\\2\\media_0.jpg"))
+    assert sent.is_empty() && news.is_empty()
+    for other in ["$folder\\zzz-9\\.system_generated\\steps\\2\\media_0.jpg", "$folder\\abc-1\\.system_generated\\steps\\2\\output.txt", "$folder\\abc-1\\.system_generated\\steps\\..\\media_0.jpg"] {
+        let (stopped, _) = heard(mut a, read_call(other))
+        assert stopped.len() == 1
+    }
+}
+
 test "a failed start says how to sign in" {
     let a = Acp { assistant: .Antigravity, driver: "d", folder: "f", model: "" }
     let (_, news) = heard(mut a, "{\"id\":2,\"error\":{\"message\":\"Authentication required\"}}")

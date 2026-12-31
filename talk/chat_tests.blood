@@ -1,0 +1,174 @@
+/// Going on without the wake phrase, talking over the assistant, and ending a conversation.
+namespace blood_talk
+
+priv fn in_chat(phase: Phase) -> Bar { Bar { phase, ears_ready: true, chat: true, now: 10_000, lively: 10_000 } }
+
+priv fn hear(mut b: Bar, text: str, began: u64, mut out: Vec<Wish>) {
+    b.learn(.Overheard { text: text.clone(), began, done: false }, mut out)
+    b.learn(.Overheard { text: text.clone(), began, done: true }, mut out)
+}
+
+priv fn asked_for(out: Vec<Wish>) -> str {
+    for w in out {
+        if w is .Ask { text, manner } { return "${manner.note()}$text" }
+    }
+    ""
+}
+
+priv fn has(out: Vec<Wish>, what: str) -> bool {
+    for w in out {
+        let name: str = match w {
+            .Interrupt => "interrupt",
+            .Hush => "hush",
+            .Chat { on } => if on { "open" } else { "close" },
+            _ => "",
+        }
+        if name == what { return true }
+    }
+    false
+}
+
+test "a hands-free request opens a conversation and holding the key does not" {
+    let out: Vec<Wish> = []
+    let b = Bar { phase: .Idle, ears_ready: true }
+    b.learn(.Woke, mut out)
+    b.learn(.Heard { text: "Open Paint." }, mut out)
+    assert b.chat && has(out, "open")
+    let held = Bar { phase: .Idle, ears_ready: true }
+    held.start_listening(false, mut out)
+    held.finish_listening(mut out)
+    held.learn(.Heard { text: "Open Paint." }, mut out)
+    assert !held.chat
+    let off = Bar { phase: .Idle, ears_ready: true, settings: Settings { follow: false } }
+    off.learn(.Woke, mut out)
+    off.learn(.Heard { text: "Open Paint." }, mut out)
+    assert !off.chat
+}
+
+test "the next request needs no wake phrase" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Idle)
+    b.learn(.Overheard { text: "Make it", began: 9_000, done: false }, mut out)
+    assert b.phase == .Listening && b.headline() == "Make it"
+    b.learn(.Overheard { text: "Make it bigger.", began: 9_000, done: true }, mut out)
+    assert b.phase == .Thinking && asked_for(out) == "[follow-up] Make it bigger."
+}
+
+test "talking over the assistant redirects it" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Thinking)
+    hear(mut b, "Actually, make it blue.", 9_000, mut out)
+    assert has(out, "interrupt") && b.phase == .Thinking
+    assert asked_for(out) == "[you were interrupted] [follow-up] Actually, make it blue."
+}
+
+test "stop works before the sentence has ended, and only once" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Thinking)
+    b.learn(.Overheard { text: "Stop.", began: 9_000, done: false }, mut out)
+    assert has(out, "interrupt") && b.phase == .Idle && b.reply == "Stopped." && b.chat
+    out.clear()
+    b.learn(.Overheard { text: "Stop.", began: 9_000, done: true }, mut out)
+    assert out.is_empty() && b.reply == "Stopped."
+    hear(mut b, "Undo what you did.", 12_000, mut out)
+    assert asked_for(out) == "[you were interrupted] [follow-up] Undo what you did."
+}
+
+test "its own voice is not a request" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Thinking)
+    b.learn(.Reply { text: "The invoice is open. It is due on Friday. " }, mut out)
+    b.learn(.Done, mut out)
+    out.clear()
+    assert b.speaking
+    hear(mut b, "The invoice is open, it is do on Friday.", 9_500, mut out)
+    assert asked_for(out) == "" && b.phase == .Idle
+    hear(mut b, "The invoice is open. It is due stop.", 9_600, mut out)
+    assert b.reply == "Stopped." && has(out, "hush")
+}
+
+test "an answer in the assistant's own words counts once it is quiet" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Idle)
+    b.voiced = "Should I save it as a picture or as a document?"
+    b.spoke = 5_000
+    hear(mut b, "Save it as a picture.", 9_000, mut out)
+    assert asked_for(out) != ""
+}
+
+test "talk for someone else is dropped without a word" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Idle)
+    hear(mut b, "I'll be down in ten minutes.", 9_000, mut out)
+    b.learn(.Reply { text: "-" }, mut out)
+    assert b.headline() == "Thinking…"
+    b.learn(.Done, mut out)
+    assert b.phase == .Idle && !b.speaking_up()
+    for w in out { assert !(w is .Say { .. }) }
+}
+
+test "a conversation ends after quiet, but not while it is busy" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Thinking)
+    b.now = 90_000
+    assert !b.tire(mut out)
+    b.learn(.Done, mut out)
+    b.speaking = true
+    b.now = 110_000
+    assert !b.tire(mut out)
+    b.learn(.Speaking { on: false }, mut out)
+    b.now = 110_000 + CHAT_MS - 1
+    assert !b.tire(mut out) && b.chat
+    b.now += 1
+    assert b.tire(mut out) && !b.chat && has(out, "close")
+}
+
+test "saying that's all ends it, and thanks does not stop a job" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Idle)
+    hear(mut b, "That's all, thanks.", 9_000, mut out)
+    assert !b.chat && has(out, "close") && asked_for(out) == "" && b.phase == .Idle
+    let busy: Bar = in_chat(.Thinking)
+    out.clear()
+    hear(mut busy, "Thank you.", 9_000, mut out)
+    assert busy.phase == .Thinking && busy.chat && !has(out, "interrupt")
+}
+
+test "hiding ends a conversation, and a hidden drop stays out until it ends" {
+    let out: Vec<Wish> = []
+    let b: Bar = in_chat(.Idle)
+    b.visiting = true
+    b.reply = "Done."
+    let _ = b.settle()
+    b.now = 25_000
+    assert !b.settle() && !b.hidden
+    b.hide(mut out)
+    assert !b.chat && b.hidden
+}
+
+test "echo is removed and the person's words stay" {
+    let spoken = "I drew a red dog with a floppy ear and a long tail"
+    assert without_echo("I drew a red dog with a floppy ear", spoken) == ""
+    assert without_echo("I drew a red dock with a floppy year", spoken) == ""
+    assert without_echo("I drew a red dog no make it a blue cat", spoken) == "no make it a blue cat"
+    assert without_echo("red dog with stop", spoken) == "stop"
+    assert without_echo("open my notes please", spoken) == "open my notes please"
+    assert without_echo("", spoken) == "" && without_echo("hello there my friend", "") == "hello there my friend"
+}
+
+test "a finished sentence needs a shorter pause" {
+    assert pause_after("Open Paint.") < pause_after("Open Paint and")
+}
+
+test "an assistant that starts again is told what happened" {
+    let m = Memory {}
+    assert m.brief() == ""
+    m.asked("Draw a dog")
+    m.heard(.Reply { text: "Drawing." })
+    m.heard(.Doing { what: "Using your PC" })
+    m.heard(.Reply { text: "I drew a dog." })
+    m.heard(.Done)
+    assert m.brief() == "[earlier in this conversation]\nThey said: Draw a dog\nYou answered: Drawing. I drew a dog.\n[now]\n"
+    for _ in 0..20 { m.asked("x") }
+    assert m.past.len() == 8
+}

@@ -26,6 +26,14 @@ pub struct Step {
     pub ms: Option<u64> = .None
     @std.Json(omit_empty: true)
     pub window: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    pub points: Option<Vec<Vec<i64>>> = .None
+    @std.Json(omit_empty: true)
+    pub smooth: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub app: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub url: Option<str> = .None
 }
 
 /// Tracks who is using the PC and which window may receive the keyboard.
@@ -33,9 +41,19 @@ pub struct Hands {
     /// When Blood Drive itself last sent input.
     pub last_tick: u32
     priv front: u64
+    /// Where this batch has drawn. The view cannot show it, so it does not count as a change there.
+    priv drawn: Rect
+    /// How often the person had said stop when this batch began.
+    priv stops: u64
 }
 
-pub const MAX_STEPS: u64 = 12
+pub const MAX_STEPS: u64 = 40
+pub const MAX_POINTS: u64 = 200
+priv const MAX_PRESSES: u64 = 50
+/// Farther apart, some apps cut the corners of a curve.
+priv const DRAW_GAP: i32 = 9
+priv const POINT_MS: u32 = 6
+priv const OPEN_MS: u64 = 6_000
 pub const MAX_TEXT_UNITS: u64 = 500
 priv const MAX_WAIT_MS: u64 = 3000
 priv const MAX_NOTCHES: i64 = 20
@@ -81,6 +99,12 @@ priv fn key(vk: u16, up: bool) -> RawInput {
     keyboard(vk, 0, flags)
 }
 
+/// How often the person told the app to stop. The app counts on its tray window.
+priv fn stops() -> u64 needs { Win } {
+    let window: u64 = Win.find_window(0, std.sys.utf8_to_utf16_nul("Blood Drive tray"))
+    if window == 0 { 0 } else { Win.get_property(window, std.sys.utf8_to_utf16_nul("BloodDriveStops")) }
+}
+
 /// Waits until nobody has touched the mouse or keyboard for a moment.
 pub fn Hands.take(front: u64, own_tick: u32) -> Hands needs { Win } fails { Failed } {
     let started: u64 = Win.tick()
@@ -89,7 +113,7 @@ pub fn Hands.take(front: u64, own_tick: u32) -> Hands needs { Win } fails { Fail
         let last: u32 = input_tick()
         let idle: u64 = (now & 0xFFFF_FFFF) - std.num.min(last.to_u64(), now & 0xFFFF_FFFF)
         if last == own_tick || idle >= IDLE_BEFORE_START_MS.to_u64() {
-            return Hands { last_tick: last, front }
+            return Hands { last_tick: last, front, drawn: Rect { left: 0, top: 0, right: 0, bottom: 0 }, stops: stops() }
         }
         if now - started > IDLE_PATIENCE_MS {
             fail stop("a person is using the mouse or keyboard. Wait, then look again")
@@ -102,6 +126,7 @@ priv fn Hands.check_free(h: Hands) needs { Win } fails { Failed } {
     if input_tick() != h.last_tick {
         fail stop("a person touched the mouse or keyboard, so Blood Drive stopped. Ask before continuing")
     }
+    if stops() > h.stops { fail stop("the person said to stop") }
 }
 
 /// Sends input, then remembers its timestamp so later human input stands out.
@@ -153,9 +178,17 @@ priv fn Hands.check_front(h: Hands) needs { Win } fails { Failed } {
 priv fn Hands.approve(mut h: Hands, l: Lines, what: str, app: str, why: str) needs { Win } fails { Failed } {
     while l.answers.try_recv() is .Ok(_) {}
     l.tell(.Ask { question: Question { what: "Blood Drive wants to $what", app: app.clone(), why: sentence(why) } })
-    let answer: Answer = match l.answers.recv_timeout((APPROVAL_MS + 5_000) * 1_000_000) {
-        .Ok(a) => a,
-        .Err(_) => .TimedOut,
+    let answer: Answer = .TimedOut
+    let asked: u64 = Win.tick()
+    while Win.tick() < asked + APPROVAL_MS + 5_000 {
+        if l.answers.recv_timeout(100_000_000) is .Ok(a) {
+            answer = a
+            break
+        }
+        if stops() > h.stops {
+            l.tell(.Unask)
+            fail stop("the person said to stop")
+        }
     }
     if answer is .NoCard { answer = plain_box(what, app, why) }
     match answer {
@@ -233,12 +266,13 @@ priv fn require_same(v: View, p: Point) needs { Win } fails { Failed } {
 /// Runs every check for a pointer step and moves the pointer there.
 priv fn Hands.aim(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: str) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
     h.check_free()?
-    require_same(v, p)?
+    let ours: bool = h.drawn.contains(p) && root_at(p) == h.front
+    if !ours { require_same(v, p)? }
     let t: Target = target_at(r, p)
     let what: str = "$verb ${described(t)}"
     let verdict: Verdict = judge_click(v.mode, t)
     h.enforce(l, verdict, what, t.app)?
-    if verdict is .Ask { .. } { require_same(v, p)? }
+    if verdict is .Ask { .. } && !ours { require_same(v, p)? }
     h.move_to(l, p)?
     what
 }
@@ -317,6 +351,77 @@ priv fn Hands.drag(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str n
     did
 }
 
+priv fn Hands.draw(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let .Some(given) = s.points else { fail stop("draw needs points, such as [[10,10],[40,25],[60,10]]") }
+    if given.len() < 2 || given.len() > MAX_POINTS { fail stop("draw takes 2 to $MAX_POINTS points") }
+    let points: Vec<Point> = []
+    for p in given {
+        if p.len() != 2 { fail stop("each point is [x, y]") }
+        points.push(point_in(v, .Some(p[0]), .Some(p[1]))?)
+    }
+    let last: Point = points[points.len() - 1]
+    if root_at(last) != root_at(points[0]) { fail stop("a drawing must stay inside one window") }
+    let path: Vec<Point> = along(if s.smooth ?? true { curve(points) } else { points }, DRAW_GAP)
+    let (down, up) = button_flags("left")?
+    let _ = h.aim(r, l, v, path[0], "draw on")?
+    h.send([mouse(0, 0, 0, down)], 20)?
+    let _ = Win.fine_timer(1)
+    try {
+        for i in 1..path.len() { h.glide(l, path[i])? }
+    } catch {
+        e => {
+            let _ = Win.fine_timer_end(1)
+            let _ = Win.send_input(1, [mouse(0, 0, 0, up)], 40)
+            fail e
+        }
+    }
+    let _ = Win.fine_timer_end(1)
+    h.send([mouse(0, 0, 0, up)], 40)?
+    for p in path { h.drawn = h.drawn.join(patch_around(p, PATCH_RADIUS, v.source)) }
+    h.follow(root_at(last))?
+    "draw one line through ${given.len()} points"
+}
+
+priv fn Hands.glide(mut h: Hands, l: Lines, p: Point) needs { Win } fails { Failed } {
+    l.tell(.Pointer { at: p })
+    let x: i32 = absolute(p.x, Win.metric(76), Win.metric(78))
+    let y: i32 = absolute(p.y, Win.metric(77), Win.metric(79))
+    h.send([mouse(x, y, 0, MOUSE_MOVE)], POINT_MS)?
+}
+
+/// Opens an app from the Start menu, or a web page, and waits for its window.
+priv fn Hands.open(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    h.check_free()?
+    let (name, target): (str, str) = if s.url is .Some(url) {
+        if !web_page(url) { fail stop("url must start with https:// or http://") }
+        (url.clone(), url.clone())
+    } else {
+        let .Some(wanted) = s.app else { fail stop("open needs app or url") }
+        let apps: Vec<App> = start_menu()
+        let .Some(i) = best_app(apps, wanted) else { fail stop("no app in the Start menu is called \"$wanted\"") }
+        (apps[i].name.clone(), "shell:AppsFolder\\${apps[i].id}")
+    }
+    let verdict: Verdict = if v.mode is .Strict { Verdict.Ask { why: "strict mode asks before every action" } }
+        else if s.url is .None && risky_word(name) is .Some(word) { Verdict.Ask { why: "its name says \"$word\"" } }
+        else { .Allow }
+    h.enforce(l, verdict, "open $name", name)?
+    // Windows only lets the process that sent the latest input bring a new window to the front.
+    h.send([mouse(0, 0, 0, 0x0001)], 20)?
+    let before: u64 = Win.foreground()
+    if Win.execute(0, std.sys.utf8_to_utf16_nul("open"), std.sys.utf8_to_utf16_nul(target), 0, 0, 1) <= 32 { fail stop("Windows could not open $name") }
+    let began: u64 = Win.tick()
+    while Win.tick() < began + OPEN_MS {
+        h.pause(100)?
+        let now: u64 = Win.foreground()
+        if now == 0 || now == before || is_ours(app_of(now)) || area_of(now).is_empty() { continue }
+        h.front = now
+        h.pause(500)?
+        if is_protected(app_of(now)) { fail stop("$name is protected. A person has to use it") }
+        return "open $name"
+    }
+    "open $name, but no new window came to the front yet"
+}
+
 priv fn Hands.scroll(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
     let p: Point = point_in(v, s.x, s.y)?
     let amount: i64 = s.amount ?? 3
@@ -354,15 +459,25 @@ priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
     h.enforce(l, judge_chord(v.mode, t, chord), "press $text", t.app)?
     h.check_front()?
     let events: Vec<RawInput> = []
+    let times: u64 = s.count ?? 1
+    if times == 0 || times > MAX_PRESSES { fail stop("count must be 1 to $MAX_PRESSES") }
     for vk in chord.keys { events.push(key(vk, false)) }
     let i: u64 = chord.keys.len()
     while i > 0 {
         i -= 1
         events.push(key(chord.keys[i], true))
     }
-    h.send(events, 40)?
+    for i in 0..times {
+        if i > 0 {
+            h.check_front()?
+            // Every press can land on another control, such as a button that Enter would push.
+            let next: Target = focused_target(r, h.front)
+            if next != t { h.enforce(l, judge_chord(v.mode, next, chord), "press $text", next.app)? }
+        }
+        h.send(events, 40)?
+    }
     h.follow(0)?
-    "press $text"
+    if times == 1 { "press $text" } else { "press $text $times times" }
 }
 
 priv fn Hands.focus(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win } fails { Failed } {
@@ -390,9 +505,11 @@ pub fn Hands.run(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str nee
             "move the pointer"
         },
         "drag" => h.drag(r, l, v, s)?,
+        "draw" => h.draw(r, l, v, s)?,
+        "open" => h.open(l, v, s)?,
         "scroll" => h.scroll(r, l, v, s)?,
         "type" => h.type_text(r, l, v, s)?,
-        "key" => h.press(r, l, v, s)?,
+        "key" | "press" => h.press(r, l, v, s)?,
         "focus" => h.focus(l, v, s)?,
         "wait" => {
             let ms: u64 = std.num.min(s.ms ?? 500, MAX_WAIT_MS)

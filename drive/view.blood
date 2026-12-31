@@ -11,7 +11,7 @@ pub struct View {
 }
 
 priv const JPEG_QUALITY: u32 = 82
-priv const PATCH_RADIUS: i32 = 24
+pub const PATCH_RADIUS: i32 = 24
 priv const CHANNEL_TOLERANCE: i32 = 40
 /// Share of changed pixels, in thousandths, above which a target counts as different.
 pub const MAX_CHANGED: u64 = 250

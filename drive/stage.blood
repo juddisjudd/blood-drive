@@ -25,6 +25,8 @@ pub enum Cue {
     Click
     Marks { marks: Vec<Mark>, seconds: u64 }
     Ask { question: Question }
+    /// Takes the card down without an answer.
+    Unask
     Quit
 }
 
@@ -102,6 +104,10 @@ pub fn Stage.take(mut s: Stage, move m: Cue) {
         .Ask { question } => {
             s.question = .Some(move question)
             s.asked = s.now
+            s.answer = .None
+        }
+        .Unask => {
+            s.question = .None
             s.answer = .None
         }
         .Quit => s.quit = true,

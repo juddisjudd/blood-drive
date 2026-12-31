@@ -45,14 +45,34 @@ pub struct Bar {
     pub rested: u64 = 0
     /// Until when the bubble shows how to start.
     pub hint_until: u64 = 0
+    /// Whether speech needs no wake phrase, because the person is in a conversation.
+    pub chat: bool = false
+    /// When the conversation last had something going on.
+    pub lively: u64 = 0
+    /// Whether a reply is being read aloud, and when the last one ended.
+    pub speaking: bool = false
+    pub spoke: u64 = 0
+    /// Everything read aloud since the last request, to tell it from the person.
+    pub voiced: str = ""
+    /// How this request arrived.
+    pub manner: Manner = Manner {}
+    /// Whether the last turn was stopped partway.
+    pub cut: bool = false
+    /// Whether the sentence being heard has already been acted on.
+    pub settled: u64 = 0
 }
+
+/// A conversation ends after this much quiet.
+pub const CHAT_MS: u64 = 20_000
+/// The speakers are still heard for a moment after a reply.
+priv const ECHO_MS: u64 = 700
 
 /// What the bar wants done outside itself.
 pub enum Wish {
     Hear { hands_free: bool }
     StopHearing
     ForgetHearing
-    Ask { text: str }
+    Ask { text: str, manner: Manner }
     Interrupt
     Say { text: str }
     Hush
@@ -71,6 +91,8 @@ pub enum Wish {
     AutoUpdate
     Open { url: str }
     UseWake
+    /// Keeps the microphone open for a conversation, or stops doing so.
+    Chat { on: bool }
     Teach
     /// Opens the tray menu at the pointer.
     Menu
@@ -128,7 +150,7 @@ pub fn Bar.settle(mut b: Bar) -> bool {
         return true
     }
     let shown: bool = !b.reply.is_empty() || !b.trouble.is_empty()
-    if !(b.phase is .Idle) || b.typing || !(shown || b.visiting) {
+    if !(b.phase is .Idle) || b.typing || !(shown || b.visiting) || (b.visiting && b.chat) {
         b.rested = 0
         return false
     }
@@ -172,6 +194,7 @@ pub fn Bar.stop(mut b: Bar, mut out: Vec<Wish>) {
     b.drop_listening(mut out)
     if b.phase is .Thinking {
         out.push(.Interrupt)
+        b.cut = true
         b.phase = .Idle
         if b.reply.is_empty() { b.reply = "Stopped." }
     }
@@ -183,14 +206,83 @@ priv fn Bar.leave_typing(mut b: Bar, mut out: Vec<Wish>) {
     out.push(.GiveKeyboardBack)
 }
 
-priv fn Bar.ask(mut b: Bar, text: str, mut out: Vec<Wish>) {
+/// Lets the person go on without the wake phrase.
+priv fn Bar.open_chat(mut b: Bar, mut out: Vec<Wish>) {
+    b.lively = b.now
+    if b.chat || !b.settings.follow { return }
+    b.chat = true
+    out.push(.Chat { on: true })
+}
+
+pub fn Bar.close_chat(mut b: Bar, mut out: Vec<Wish>) {
+    if !b.chat { return }
+    b.chat = false
+    b.level = 0.0
+    out.push(.Chat { on: false })
+}
+
+/// Ends a conversation that went quiet. Returns whether it did.
+pub fn Bar.tire(mut b: Bar, mut out: Vec<Wish>) -> bool {
+    if !b.chat { return false }
+    if !(b.phase is .Idle) || b.speaking || b.typing { b.lively = b.now }
+    if b.now < b.lively + CHAT_MS { return false }
+    b.close_chat(mut out)
+    true
+}
+
+/// Speech in a conversation, at any moment: before, during or after an answer.
+priv fn Bar.overhear(mut b: Bar, text: str, began: u64, done: bool, mut out: Vec<Wish>) {
+    if !b.chat || b.typing || (began != 0 && began == b.settled) { return }
+    let echoes: bool = b.speaking || began < b.spoke + ECHO_MS
+    let words: str = if echoes { without_echo(text, b.voiced) } else { text.trim().clone() }
+    let working: bool = b.phase is .Thinking || b.speaking
+    if only_stop(words) && working {
+        b.settled = began
+        b.stop(mut out)
+        b.reply = "Stopped."
+        b.lively = b.now
+        out.push(.ForgetHearing)
+        return
+    }
+    if !done {
+        if working || words.is_empty() { return }
+        b.phase = .Listening
+        b.hands_free = true
+        b.question = words
+        return
+    }
+    let listening: bool = b.phase is .Listening || b.phase is .Hearing
+    b.level = 0.0
+    if words.is_empty() || (b.phase is .Thinking && only_bye(words)) {
+        if listening { b.phase = .Idle }
+        return
+    }
+    if only_bye(words) || only_stop(words) {
+        b.stop(mut out)
+        b.phase = .Idle
+        b.clear_words()
+        b.close_chat(mut out)
+        return
+    }
+    b.phase = if listening { .Idle } else { b.phase }
+    b.stop(mut out)
+    b.ask_as(words, true, mut out)
+}
+
+priv fn Bar.ask(mut b: Bar, text: str, mut out: Vec<Wish>) { b.ask_as(text, false, mut out) }
+
+priv fn Bar.ask_as(mut b: Bar, text: str, loose: bool, mut out: Vec<Wish>) {
+    b.manner = Manner { loose, cut: b.cut }
+    b.cut = false
+    b.voiced = ""
+    b.lively = b.now
     b.question = text.clone()
     b.reply = ""
     b.said = 0
     b.doing = ""
     b.trouble = ""
     b.phase = .Thinking
-    out.push(.Ask { text: text.clone() })
+    out.push(.Ask { text: text.clone(), manner: b.manner })
 }
 
 /// Leaves only the icon beside the clock. Holding right Ctrl brings the drop back.
@@ -199,6 +291,7 @@ pub fn Bar.hide(mut b: Bar, mut out: Vec<Wish>) {
     b.stop(mut out)
     b.panel.open = false
     b.end_lesson(mut out)
+    b.close_chat(mut out)
     b.go_away()
 }
 
@@ -245,6 +338,11 @@ pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
             if b.phase is .Loading { b.phase = .Idle }
             if !b.hidden { b.hint_until = b.now + HINT_MS }
         }
+        .Overheard { text, began, done } => b.overhear(text, began, done, mut out),
+        .Speaking { on } => {
+            b.speaking = on
+            if !on { b.spoke = b.now }
+        }
         .Level { level } => if b.phase is .Listening { b.level = b.level * 0.6 + std.num.min(level * 7.0, 1.0) * 0.4 },
         .Words { text } => if b.phase is .Listening { b.question = text },
         .Heard { text } => {
@@ -257,7 +355,10 @@ pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
                 b.phase = .Idle
                 b.question = ""
                 b.reply = "Stopped."
-            } else { b.ask(text, mut out) }
+            } else {
+                b.ask(text, mut out)
+                if b.hands_free { b.open_chat(mut out) }
+            }
         }
         .Reply { text } => if b.phase is .Thinking {
             if !b.doing.is_empty() && !b.reply.is_empty() {
@@ -270,8 +371,12 @@ pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
             let end: u64 = sentence_end(b.reply)
             if end > b.said { b.speak_to(end, mut out) }
         },
-        .Doing { what } => if b.phase is .Thinking { b.doing = what },
+        .Doing { what } => if b.phase is .Thinking {
+            b.speak_rest(mut out)
+            b.doing = what
+        },
         .Done => if b.phase is .Thinking {
+            if b.manner.loose && not_for_me(b.reply) { b.clear_words() }
             b.speak_rest(mut out)
             b.phase = .Idle
             b.doing = ""
@@ -303,6 +408,7 @@ pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
             let rest: bool = b.phase is .Idle && !b.hidden && !b.typing && !b.panel.open && b.reply.is_empty() && b.trouble.is_empty()
             if state is .Found { version } && rest && b.told != version {
                 b.told = version.clone()
+                b.panel.page = .About
                 b.question = ""
                 b.reply = "Version $version is available. Open settings to update."
             }
@@ -355,7 +461,11 @@ priv fn Bar.speak_to(mut b: Bar, end: u64, mut out: Vec<Wish>) {
     if end <= b.said { return }
     let text: str = speakable(b.reply[b.said..end].clone())
     b.said = end
-    if b.settings.aloud && !text.is_empty() { out.push(.Say { text }) }
+    if !b.settings.aloud || text.is_empty() || not_for_me(text) { return }
+    b.voiced.push(" $text")
+    // The voice starts a moment later, and the microphone must already know.
+    b.speaking = true
+    out.push(.Say { text })
 }
 
 /// The line that matters most right now.
@@ -365,7 +475,7 @@ pub fn Bar.headline(b: Bar) -> str {
         .Loading => "Getting ready…",
         .Listening => if b.question.is_empty() { "Listening…" } else { b.question.clone() },
         .Hearing => b.question.clone(),
-        .Thinking => if !b.doing.is_empty() { b.doing.clone() } else if b.reply.is_empty() { "Thinking…" } else { b.reply.clone() },
+        .Thinking => if !b.doing.is_empty() { b.doing.clone() } else if b.reply.is_empty() || not_for_me(b.reply) { "Thinking…" } else { b.reply.clone() },
         .Idle => if b.reply.is_empty() { "Hold Right Ctrl and talk" } else { b.reply.clone() },
     }
 }

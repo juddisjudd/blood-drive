@@ -109,3 +109,17 @@ test "picking a voice lets you hear it" {
     assert out[0] is .UseVoice && out[1] is .Hush
     assert out[2] is .Say { text } && text.contains("Maeve")
 }
+
+test "each settings page opens, and an update leads to its page" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    for p in pages() {
+        b.panel.choosing = true
+        b.change(.Page { page: p }, mut out)
+        assert b.panel.page == p && !b.panel.choosing
+    }
+    b.panel.page = .Voice
+    b.learn(.Update { state: .Found { version: "9.9.9" } }, mut out)
+    assert b.panel.page == .About && out.is_empty()
+    assert read_settings("{\"follow\": false}").follow == false && read_settings("{}").follow
+}

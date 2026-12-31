@@ -233,12 +233,13 @@ pub enum EarsCue {
     Cancel
     /// Whether to listen for the wake phrase between requests.
     Wake { on: bool, habit: Habit }
+    /// Whether a conversation is going on, so that speech needs no wake phrase.
+    Chat { on: bool }
     /// Hears the wake phrase a few times and learns from it.
     Teach
     Quit
 }
 
-priv const PAUSE_MS: u64 = 900
 priv const NOBODY_MS: u64 = 8_000
 priv const LONGEST_SAMPLES: u64 = 16_000 * 90
 priv const LIVE_WORDS_MS: u64 = 350
@@ -255,19 +256,21 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
         let waking: bool = wake
         let habit: Habit = saved.clone()
         let told: bool = false
+        let chat: bool = false
         loop {
-            if waking {
+            if waking || chat {
                 match (try open_ears(tape)) {
                     .Ok(e) => {
                         let ears: Ears = move e
                         told = false
-                        let go_on: bool = watch(l, mut ears, cues, news, mut waking, mut habit)
+                        let go_on: bool = watch(l, mut ears, cues, news, mut waking, mut chat, mut habit)
                         ears.close()
                         if !go_on { break }
                         continue
                     }
                     .Err(e) => if !told {
                         told = true
+                        chat = false
                         let _ = news.try_send(.Trouble { why: e.why.clone() })
                     },
                 }
@@ -297,6 +300,7 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
                         habit = new
                         told = false
                     }
+                    .Chat { on } => chat = on,
                     .Quit => break,
                     .Finish | .Cancel => (),
                 },
@@ -310,12 +314,18 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
 }
 
 /// Waits for the wake phrase or a cue. Returns false when the program is quitting.
-priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, mut waking: bool, mut habit: Habit) -> bool needs { Mic, Speech, Desk, std.Unsafe } {
+priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, mut waking: bool, mut chat: bool, mut habit: Habit) -> bool needs { Mic, Speech, Desk, std.Unsafe } {
     let w = Waker { voice: habit.level }
     let alive: u64 = Desk.tick()
-    while waking {
-        match cues.try_recv() {
-            .Ok(cue) => match cue {
+    let left: Option<EarsCue> = .None
+    while waking || chat {
+        if left is .None {
+            if cues.try_recv() is .Ok(cue) { left = .Some(move cue) }
+        }
+        let now: Option<EarsCue> = move left
+        left = .None
+        match move now {
+            .Some(cue) => match move cue {
                 .Start { hands_free } => {
                     if !listen(l, mut ears, [], false, cues, news, hands_free, mut waking, mut habit) { return false }
                     w = Waker { room: w.room, voice: habit.level }
@@ -326,6 +336,10 @@ priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news
                     habit = new
                     w.voice = habit.level
                 }
+                .Chat { on } => {
+                    chat = on
+                    w = Waker { room: w.room, voice: habit.level }
+                }
                 .Teach => {
                     if !teach(l, mut ears, cues, news, mut waking, mut habit) { return false }
                     w = Waker { room: w.room, voice: habit.level }
@@ -334,13 +348,21 @@ priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news
                 .Quit => return false,
                 .Finish | .Cancel => (),
             },
-            .Err(_) => (),
+            .None => (),
         }
         Desk.sleep(50)
         let new: Vec<f32> = []
         let level: f32 = ears.drain(mut new)
         if !new.is_empty() { alive = Desk.tick() } else if Desk.tick() > alive + LOST_MS { return true }
-        if !w.feed(new, level) { continue }
+        let check: bool = w.feed(new, level)
+        if chat {
+            if !w.speaking { continue }
+            left = overhear(l, mut ears, w.sound.clone(), w.gate(), cues, news, habit)
+            w = Waker { room: w.room, voice: habit.level }
+            alive = Desk.tick()
+            continue
+        }
+        if !check { continue }
         let text: str = l.hear(w.sound)
         if after_wake(text, habit) is .Some(_) {
             let _ = news.try_send(.Woke)
@@ -368,7 +390,7 @@ priv fn teach(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news
                     habit = new
                     return true
                 }
-                .Teach => (),
+                .Teach | .Chat { .. } => (),
                 _ => return true,
             },
             .Err(_) => (),
@@ -429,12 +451,12 @@ priv fn listen(
                     waking = on
                     habit = new
                 }
-                .Teach => (),
+                .Teach | .Chat { .. } => (),
             },
             .Err(_) => (),
         }
         if sound.len() >= LONGEST_SAMPLES { done = true }
-        if hands_free && !words.is_empty() && now > spoke + PAUSE_MS { done = true }
+        if hands_free && !words.is_empty() && now > spoke + pause_after(words) { done = true }
         if hands_free && words.is_empty() && now > began + NOBODY_MS { return end_with(news, "") }
         if !done && now >= next {
             words = l.request(sound, woken, habit)
@@ -446,6 +468,42 @@ priv fn listen(
     Desk.sleep(60)
     let _ = ears.drain(mut sound)
     end_with(news, l.request(sound, woken, habit))
+}
+
+/// Writes down one sentence of a conversation. `gate` is how loud speech is here. Returns a cue that it could not handle.
+priv fn overhear(
+    l: Listener, mut ears: Ears, move sound: Vec<f32>, gate: f32, cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, habit: Habit,
+) -> Option<EarsCue> needs { Mic, Speech, Desk, std.Unsafe } {
+    let began: u64 = Desk.tick() - std.num.min(sound.len() / 16, Desk.tick())
+    let spoke: u64 = Desk.tick()
+    let next: u64 = spoke + LIVE_WORDS_MS
+    let words: str = ""
+    let done: bool = false
+    while !done {
+        Desk.sleep(30)
+        let level: f32 = ears.drain(mut sound)
+        let now: u64 = Desk.tick()
+        if level > gate { spoke = now }
+        if level > 0.0 { let _ = news.try_send(.Level { level }) }
+        match cues.try_recv() {
+            .Ok(cue) => match move cue {
+                .Finish => done = true,
+                .Cancel => return .None,
+                other => return .Some(move other),
+            },
+            .Err(_) => (),
+        }
+        // A cough is short and has no words.
+        if now > spoke + (if words.is_empty() { 700 } else { pause_after(words) }) || sound.len() >= LONGEST_SAMPLES { done = true }
+        if !done && now >= next {
+            words = l.request(sound, true, habit)
+            let _ = news.try_send(.Overheard { text: words.clone(), began, done: false })
+            let after: u64 = Desk.tick()
+            next = after + std.num.max(LIVE_WORDS_MS, (after - now) * 2)
+        }
+    }
+    let _ = news.try_send(.Overheard { text: l.request(sound, true, habit), began, done: true })
+    .None
 }
 
 /// The words of a request, without the wake phrase.

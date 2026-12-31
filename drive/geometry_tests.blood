@@ -55,3 +55,31 @@ test "patches are cut at the edge of the view" {
     let r = patch_around(Point { x: 3440, y: 0 }, 24, RIGHT_MONITOR)
     assert r == Rect { left: 3440, top: 0, right: 3464, bottom: 24 }
 }
+
+test "a drawn line has no gaps and reaches every point" {
+    let points: Vec<Point> = [Point { x: 0, y: 0 }, Point { x: 100, y: 7 }, Point { x: 100, y: -40 }]
+    let line: Vec<Point> = along(points, 9)
+    assert line[0] == points[0] && line[line.len() - 1] == points[2] && line.contains(points[1])
+    for i in 1..line.len() {
+        let (dx, dy): (i32, i32) = (line[i].x - line[i - 1].x, line[i].y - line[i - 1].y)
+        assert dx <= 9 && dx >= -9 && dy <= 9 && dy >= -9
+    }
+}
+
+test "a curve passes through its points and a closed one is round" {
+    let ring: Vec<Point> = [Point { x: 100, y: 0 }, Point { x: 200, y: 100 }, Point { x: 100, y: 200 }, Point { x: 0, y: 100 }, Point { x: 100, y: 0 }]
+    let c: Vec<Point> = curve(ring)
+    for p in ring { assert c.contains(p) }
+    for p in c {
+        let far: i32 = (p.x - 100) * (p.x - 100) + (p.y - 100) * (p.y - 100)
+        assert far > 80 * 80 && far < 110 * 110
+    }
+    assert curve([ring[0], ring[1]]).len() == 2
+}
+
+test "joining rectangles ignores empty ones" {
+    let none = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let a = Rect { left: 10, top: 10, right: 20, bottom: 20 }
+    assert none.join(a) == a && a.join(none) == a
+    assert a.join(Rect { left: 0, top: 15, right: 12, bottom: 40 }) == Rect { left: 0, top: 10, right: 20, bottom: 40 }
+}

@@ -158,7 +158,66 @@ pub fn after_wake(text: str, h: Habit) -> Option<str> {
 }
 
 /// Whether the person only wants Blood Drive to stop.
-pub fn only_stop(text: str) -> bool { one_of(["stop", "cancel", "nevermind", "stopit", "pleasestop"], letters(text)) }
+pub fn only_stop(text: str) -> bool { one_of([
+    "stop", "cancel", "nevermind", "stopit", "pleasestop", "stopplease", "stopstop", "stopthat", "stopnow", "heystop", "okstop", "okaystop",
+    "nostop", "waitstop", "wait", "waitwait", "holdon", "waitholdon", "stoptalking", "bequiet",
+], letters(text)) }
+
+/// Whether the person ends the conversation.
+pub fn only_bye(text: str) -> bool { one_of([
+    "thatsall", "thatsit", "thatisall", "thatsallthanks", "thatsallthankyou", "thanksthatsall", "thankyouthatsall", "thanks", "thankyou",
+    "okthanks", "okaythanks", "okaythankyou", "goodbye", "bye", "byebye", "imdone", "weredone", "goaway", "stoplistening",
+], letters(text)) }
+
+/// Removes the reply that the speakers played into the microphone. What is left is the person, or nothing.
+pub fn without_echo(heard: str, spoken: str) -> str {
+    let words: Vec<str> = heard.trim().split(" ")
+    let theirs: Vec<str> = [letters(w) for w in words]
+    let ours: Vec<str> = [letters(w) for w in spoken.replace("\n", " ").split(" ")]
+    let (n, m): (u64, u64) = (theirs.len(), ours.len())
+    // Longest shared run of words, in order, that allows gaps.
+    let best: Vec<u64> = Vec.filled((n + 1) * (m + 1), 0)
+    let i: u64 = n
+    while i > 0 {
+        i -= 1
+        let j: u64 = m
+        while j > 0 {
+            j -= 1
+            best[i * (m + 1) + j] = if same_word(theirs[i], ours[j]) { best[(i + 1) * (m + 1) + j + 1] + 1 }
+                else { std.num.max(best[(i + 1) * (m + 1) + j], best[i * (m + 1) + j + 1]) }
+        }
+    }
+    let own: Vec<bool> = Vec.filled(n, false)
+    let (a, b): (u64, u64) = (0, 0)
+    while a < n {
+        if b < m && same_word(theirs[a], ours[b]) {
+            a += 1
+            b += 1
+        } else if b < m && best[a * (m + 1) + b + 1] >= best[(a + 1) * (m + 1) + b] { b += 1 } else {
+            own[a] = true
+            a += 1
+        }
+    }
+    let from: u64 = 0
+    while from < n {
+        let to: u64 = from
+        while to < n && own[to] { to += 1 }
+        let said: str = joined(words[from..to])
+        if only_stop(said) { return said }
+        // A stray word or two is the recognizer mishearing the speakers.
+        if to - from >= 3 || (to - from == 2 && to == n) { return joined(words[from..]) }
+        from = to + 1
+    }
+    ""
+}
+
+priv fn same_word(a: str, b: str) -> bool { a == b || (a.len() > 4 && b.len() > 4 && distance(a, b) <= 2) }
+
+/// How long a silence ends the sentence. A sentence that sounds finished needs less.
+pub fn pause_after(words: str) -> u64 {
+    let w: str = words.trim()
+    if w.ends_with(".") || w.ends_with("!") || w.ends_with("?") { 650 } else { 1_000 }
+}
 
 /// Runs a 16 kHz recording through the same steps as the microphone.
 pub fn wake_in(l: Listener, sound: Vec<f32>) -> (Option<str>, u64) needs { Speech, std.Unsafe } {
