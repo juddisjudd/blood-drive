@@ -24,11 +24,8 @@ The release notes write themselves from the commits since the last tag. Each sub
 a bullet. Subjects that begin with "Fix" go under Fixed. Commits that only touch docs, tests, scripts, the film or workflows are left out.
 To see the notes first, tag the commit and run `uv run --no-project scripts/release-notes.py v1.2.3` before you push the tag.
 
-## The film
+## The video
 
 The video in the README is a screen recording of Blood Drive using Windows Settings, Paint and Chrome.
 Long waits are sped up and labelled, and pauses between requests are cut. The requests and replies are spoken by Blood Drive's natural voices, and the replies are shortened.
 The red circle is redrawn, because Blood Drive hides its marks from recordings. The download is a test file.
-
-`film/` holds the first film, a 3D scene drawn in code. To render it to `build/film/`, set up [Bloodshot](https://github.com/anomalyco/bloodshot), uv and ffmpeg, and run
-`film/render.sh PATH_TO_BLOODSHOT`.

@@ -6,3 +6,9 @@ models/
 talk/vendor/
 dist/
 __pycache__/
+film/
+.env
+*.log
+.claude/
+.vscode/
+.idea/
