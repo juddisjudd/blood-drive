@@ -22,6 +22,7 @@ GitHub Actions then builds, tests and packages it, and publishes the release. It
 
 ## The film
 
-`film/blood_drive.blood` draws the video in the README. Every window in it is drawn in code, so no real desktop was recorded.
-The voices are Blood Drive's own natural voice. To render it again, set up [Bloodshot](https://github.com/anomalyco/bloodshot) and run
+`film/blood_drive.blood` draws the video in the README as a 3D scene. `film/screens.py` draws the windows in it and `film/sound.py` makes the music,
+so no real desktop was recorded.
+The voices are Blood Drive's own natural voice. To render it again, set up [Bloodshot](https://github.com/anomalyco/bloodshot), uv and ffmpeg, and run
 `film/render.sh PATH_TO_BLOODSHOT`.

@@ -26,6 +26,7 @@ Release packages also contain these:
 - The **Blood** runtime and its libraries. See `licenses/blood.txt` and `licenses/blood-third-party.md`.
 - Microsoft's Visual C++ runtime files, unchanged.
 
+The film's titles use **Bodoni Moda** by The Bodoni Moda Project Authors. SIL Open Font License 1.1, in `film/BodoniModa-OFL.txt`.
 The film was made with [Bloodshot](https://github.com/anomalyco/bloodshot), MIT License. Its voices were made with Phonon.
 
 The GitHub workflows follow ideas from [Switchblade](https://github.com/anomalyco/switchblade) and Hex.
