@@ -20,6 +20,10 @@ You need uv, Visual Studio's C++ tools and Clang. Run these in Git Bash:
 
 GitHub Actions then builds, tests and packages it, and publishes the release. It stops if the tag and the version differ.
 
+The release notes write themselves from the commits since the last tag. Each subject becomes a heading, and each sentence under it
+a bullet. Subjects that begin with "Fix" go under Fixed. Commits that only touch docs, tests, scripts, the film or workflows are left out.
+To see the notes first, tag the commit and run `uv run --no-project scripts/release-notes.py v1.2.3` before you push the tag.
+
 ## The film
 
 `film/blood_drive.blood` draws the video in the README as a 3D scene. `film/screens.py` draws the windows in it and `film/sound.py` makes the music,
