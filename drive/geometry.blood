@@ -1,0 +1,99 @@
+namespace blood_drive
+
+/// Physical desktop pixels, laid out as a Win32 RECT.
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct Rect {
+    pub left: i32
+    pub top: i32
+    pub right: i32
+    pub bottom: i32
+}
+
+/// Laid out as a Win32 POINT.
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct Point {
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub w: u32
+    pub h: u32
+}
+
+pub const MAX_EDGE: u64 = 1568
+pub const MAX_PIXELS: u64 = 1_150_000
+
+pub fn Rect.width(r: Rect) -> i32 { r.right - r.left }
+
+pub fn Rect.height(r: Rect) -> i32 { r.bottom - r.top }
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.right <= r.left || r.bottom <= r.top }
+
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+}
+
+pub fn Rect.center(r: Rect) -> Point {
+    Point { x: r.left + r.width() / 2, y: r.top + r.height() / 2 }
+}
+
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    Rect {
+        left: std.num.max(a.left, b.left),
+        top: std.num.max(a.top, b.top),
+        right: std.num.min(a.right, b.right),
+        bottom: std.num.min(a.bottom, b.bottom),
+    }
+}
+
+/// The square of side `2 * radius` around `p`, cut to `bounds`.
+pub fn patch_around(p: Point, radius: i32, bounds: Rect) -> Rect {
+    Rect { left: p.x - radius, top: p.y - radius, right: p.x + radius, bottom: p.y + radius }.intersect(bounds)
+}
+
+/// The largest size with the source's shape that fits both image limits. Never enlarges.
+pub fn fit(source: Size) -> Size {
+    let w: u64 = source.w.to_u64()
+    let h: u64 = source.h.to_u64()
+    if w == 0 || h == 0 { return source }
+    let edge: u64 = std.num.max(w, h)
+    let out_w: u64 = w
+    let out_h: u64 = h
+    if edge > MAX_EDGE {
+        out_w = std.num.max(w * MAX_EDGE / edge, 1)
+        out_h = std.num.max(h * MAX_EDGE / edge, 1)
+    }
+    while out_w * out_h > MAX_PIXELS {
+        out_w = std.num.max(out_w * 99 / 100, 1)
+        out_h = std.num.max(out_w * h / w, 1)
+    }
+    Size { w: out_w.to_u32(), h: out_h.to_u32() }
+}
+
+/// The desktop pixel at the middle of image pixel (`x`, `y`), or `None` outside the image.
+pub fn image_to_desktop(x: i64, y: i64, picture: Size, source: Rect) -> Option<Point> {
+    let w: i64 = picture.w.to_i64()
+    let h: i64 = picture.h.to_i64()
+    if x < 0 || y < 0 || x >= w || y >= h { return .None }
+    let sx: i64 = (2 * x + 1) * source.width().to_i64() / (2 * w)
+    let sy: i64 = (2 * y + 1) * source.height().to_i64() / (2 * h)
+    .Some(Point { x: source.left + sx.to_i32(), y: source.top + sy.to_i32() })
+}
+
+pub fn desktop_to_image(p: Point, picture: Size, source: Rect) -> Option<Point> {
+    if !source.contains(p) { return .None }
+    let x: i64 = (p.x - source.left).to_i64() * picture.w.to_i64() / source.width().to_i64()
+    let y: i64 = (p.y - source.top).to_i64() * picture.h.to_i64() / source.height().to_i64()
+    .Some(Point { x: x.to_i32(), y: y.to_i32() })
+}
+
+/// SendInput's 0..65535 scale across the whole virtual desktop.
+pub fn absolute(value: i32, origin: i32, extent: i32) -> i32 {
+    if extent <= 1 { return 0 }
+    let offset: i64 = (value - origin).to_i64()
+    ((offset * 65536 + 32768) / extent.to_i64()).to_i32()
+}

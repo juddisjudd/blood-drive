@@ -1,0 +1,293 @@
+namespace blood_drive
+
+@derive(Copy)
+@repr(transparent)
+pub struct RawPtr {
+    priv addr: u64
+}
+
+pub fn RawPtr.of(addr: u64) -> Option<RawPtr> {
+    if addr == 0 { .None } else { .Some(RawPtr { addr }) }
+}
+
+@derive(Copy)
+@repr(C)
+pub struct LastInput {
+    pub size: u32
+    pub tick: u32
+}
+
+/// Win64 INPUT, 40 bytes. The keyboard form shares the space after `kind`.
+@derive(Copy)
+@repr(C)
+pub struct RawInput {
+    pub kind: u32
+    pub pad: u32
+    pub a: i32
+    pub b: i32
+    pub c: i32
+    pub d: u32
+    pub e: u32
+    pub f: u32
+    pub g: u64
+}
+
+@derive(Copy)
+@repr(C)
+pub struct BitmapInfo {
+    pub size: u32
+    pub width: i32
+    pub height: i32
+    pub planes: u16
+    pub bits: u16
+    pub compression: u32
+    pub image_bytes: u32
+    pub x_per_meter: i32
+    pub y_per_meter: i32
+    pub used: u32
+    pub important: u32
+    pub colors: u32
+}
+
+pub shareable extern service Win {
+    fn get_dc(window: u64) -> u64 = "GetDC"
+    fn release_dc(window: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn create_dc(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC"
+    fn create_bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select_object(dc: u64, object: u64) -> u64 = "SelectObject"
+    fn delete_object(object: u64) -> i32 = "DeleteObject"
+    fn bit_blt(to: u64, x: i32, y: i32, w: i32, h: i32, source: u64, sx: i32, sy: i32, op: u32) -> i32 = "BitBlt"
+    fn get_dib_bits(dc: u64, bitmap: u64, start: u32, lines: u32, @ptr mut bits: [u8], mut info: BitmapInfo, usage: u32) -> i32 = "GetDIBits"
+    fn display_devices(device: Option<RawPtr>, index: u32, @ptr mut out: [u16], flags: u32) -> i32 = "EnumDisplayDevicesW"
+    fn display_settings(@ptr device: [u16], mode: u32, @ptr mut out: [u16]) -> i32 = "EnumDisplaySettingsW"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn set_foreground(window: u64) -> i32 = "SetForegroundWindow"
+    fn top_window(parent: u64) -> u64 = "GetTopWindow"
+    fn next_window(window: u64, relation: u32) -> u64 = "GetWindow"
+    fn ancestor(window: u64, flags: u32) -> u64 = "GetAncestor"
+    fn window_from_point(point: u64) -> u64 = "WindowFromPoint"
+    fn window_text(window: u64, @ptr mut out: [u16], max: i32) -> i32 = "GetWindowTextW"
+    fn window_process(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn is_visible(window: u64) -> i32 = "IsWindowVisible"
+    fn is_minimized(window: u64) -> i32 = "IsIconic"
+    fn dwm_attribute(window: u64, attribute: u32, @ptr mut out: [i32], bytes: u32) -> i32 = "DwmGetWindowAttribute"
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    fn image_name(process: u64, flags: u32, @ptr mut out: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn file_kind(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn load_cursor(program: u64, id: u64) -> u64 = "LoadCursorW"
+    fn icon_info(icon: u64, @ptr mut out: [u8]) -> i32 = "GetIconInfo"
+    fn object_info(object: u64, bytes: i32, @ptr mut out: [u8]) -> i32 = "GetObjectW"
+    fn new_bitmap(w: i32, h: i32, planes: u32, bits: u32, @ptr data: [u8]) -> u64 = "CreateBitmap"
+    fn new_icon(@ptr info: [u8]) -> u64 = "CreateIconIndirect"
+    fn set_system_cursor(cursor: u64, id: u32) -> i32 = "SetSystemCursor"
+    fn system_setting(action: u32, size: u32, data: u64, save: u32) -> i32 = "SystemParametersInfoW"
+    fn send_input(count: u32, @ptr inputs: [RawInput], bytes: i32) -> u32 = "SendInput"
+    fn last_input(mut info: LastInput) -> i32 = "GetLastInputInfo"
+    fn key_state(vk: i32) -> i16 = "GetAsyncKeyState"
+    fn metric(index: i32) -> i32 = "GetSystemMetrics"
+    fn tick() -> u64 = "GetTickCount64"
+    fn sleep(ms: u32) = "Sleep"
+    fn dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], style: u32, language: u16, timeout_ms: u32) -> i32 = "MessageBoxTimeoutW"
+    fn monitor_at(point: u64, flags: u32) -> u64 = "MonitorFromPoint"
+    fn monitor_dpi(monitor: u64, kind: i32, mut x: u32, mut y: u32) -> i32 = "GetDpiForMonitor"
+    fn com_start(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
+    fn com_create(@ptr class: [u8], outer: u64, context: u32, @ptr interface: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    fn bstr_len(text: u64) -> u32 = "SysStringLen"
+    fn bstr_free(text: u64) = "SysFreeString"
+    fn copy_from(@ptr mut to: [u16], source: Option<RawPtr>, bytes: std.ffi.CSize) -> Option<RawPtr> = "memcpy"
+}
+
+pub struct Failed {
+    pub why: str
+}
+
+pub struct Screen {
+    pub index: u64
+    pub area: Rect
+    pub primary: bool
+}
+
+pub struct Window {
+    pub id: u64
+    pub title: str
+    pub app: str
+    pub area: Rect
+}
+
+priv const CAPTURE_OP: u32 = 0x40CC_0020
+priv const PER_MONITOR_AWARE_V2: i64 = -4
+priv const CURRENT_SETTINGS: u32 = 0xFFFF_FFFF
+priv const DISPLAY_ATTACHED: u32 = 1
+priv const DISPLAY_PRIMARY: u32 = 4
+priv const MAX_WINDOWS: u64 = 2000
+
+pub fn start_windows() needs { Win } {
+    let _ = Win.dpi_awareness(PER_MONITOR_AWARE_V2)
+}
+
+priv fn text_of(units: Vec<u16>) -> str {
+    let end: u64 = 0
+    while end < units.len() && units[end] != 0 { end += 1 }
+    std.utf16.utf16_to_utf8_lossy(units.view_of()[0..end])
+}
+
+priv fn u32_at(units: Vec<u16>, byte: u64) -> u32 {
+    let i: u64 = byte / 2
+    units[i].to_u32() | (units[i + 1].to_u32() << 16)
+}
+
+/// Reinterprets the bits, since DEVMODEW stores positions as signed values.
+priv fn signed(v: u32) -> i32 {
+    if v < 0x8000_0000 { v.to_i32() } else { (v.to_i64() - 0x1_0000_0000).to_i32() }
+}
+
+pub fn screens() -> Vec<Screen> needs { Win } {
+    let out: Vec<Screen> = []
+    for i in 0..32 {
+        // DISPLAY_DEVICEW is 840 bytes: size at 0, name at 4, flags at 324.
+        let device: Vec<u16> = Vec.filled(420, 0)
+        device[0] = 840
+        if Win.display_devices(.None, i.to_u32(), mut device, 0) == 0 { break }
+        let flags: u32 = u32_at(device, 324)
+        if (flags & DISPLAY_ATTACHED) == 0 { continue }
+        let name: Vec<u16> = device.slice(2, 34)
+        // DEVMODEW is 220 bytes: size at 68, position at 76, pixels at 172.
+        let settings: Vec<u16> = Vec.filled(110, 0)
+        settings[34] = 220
+        if Win.display_settings(name, CURRENT_SETTINGS, mut settings) == 0 { continue }
+        let left: i32 = signed(u32_at(settings, 76))
+        let top: i32 = signed(u32_at(settings, 80))
+        let area = Rect {
+            left,
+            top,
+            right: left + u32_at(settings, 172).to_i32(),
+            bottom: top + u32_at(settings, 176).to_i32(),
+        }
+        out.push(Screen { index: out.len() + 1, area, primary: (flags & DISPLAY_PRIMARY) != 0 })
+    }
+    out
+}
+
+/// Copies desktop pixels as RGBA.
+pub fn capture(area: Rect) -> Vec<u8> needs { Win } fails { Failed } {
+    if area.is_empty() { fail Failed { why: "the capture area is empty" } }
+    let w: i32 = area.width()
+    let h: i32 = area.height()
+    let desktop: u64 = Win.get_dc(0)
+    if desktop == 0 { fail Failed { why: "Windows refused access to the desktop" } }
+    defer { let _ = Win.release_dc(0, desktop) }
+    let memory: u64 = Win.create_dc(desktop)
+    defer { let _ = Win.delete_dc(memory) }
+    let bitmap: u64 = Win.create_bitmap(desktop, w, h)
+    if bitmap == 0 { fail Failed { why: "Windows could not allocate the screenshot" } }
+    defer { let _ = Win.delete_object(bitmap) }
+    let before: u64 = Win.select_object(memory, bitmap)
+    let copied: i32 = Win.bit_blt(memory, 0, 0, w, h, desktop, area.left, area.top, CAPTURE_OP)
+    let _ = Win.select_object(memory, before)
+    if copied == 0 { fail Failed { why: "the screen cannot be captured right now. It may be locked or showing a UAC prompt" } }
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0)
+    let info = BitmapInfo {
+        size: 40, width: w, height: -h, planes: 1, bits: 32, compression: 0, image_bytes: 0,
+        x_per_meter: 0, y_per_meter: 0, used: 0, important: 0, colors: 0,
+    }
+    if Win.get_dib_bits(memory, bitmap, 0, h.to_u32(), mut pixels, mut info, 0) != h {
+        fail Failed { why: "Windows returned an incomplete screenshot" }
+    }
+    let i: u64 = 0
+    while i + 3 < pixels.len() {
+        let blue: u8 = pixels[i]
+        pixels[i] = pixels[i + 2]
+        pixels[i + 2] = blue
+        pixels[i + 3] = 255
+        i += 4
+    }
+    pixels
+}
+
+pub fn process_of(window: u64) -> u32 needs { Win } {
+    let pid: u32 = 0
+    let _ = Win.window_process(window, mut pid)
+    pid
+}
+
+/// The executable name behind a window, or an empty string when Windows will not say.
+pub fn app_of(window: u64) -> str needs { Win } {
+    let pid: u32 = process_of(window)
+    if pid == 0 { return "" }
+    let process: u64 = Win.open_process(0x1000, 0, pid)
+    if process == 0 { return "" }
+    defer { let _ = Win.close_handle(process) }
+    let units: Vec<u16> = Vec.filled(1024, 0)
+    let size: u32 = 1024
+    if Win.image_name(process, 0, mut units, mut size) == 0 { return "" }
+    let path: str = text_of(units)
+    let parts: Vec<str> = path.split("\\")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn title_of(window: u64) -> str needs { Win } {
+    let units: Vec<u16> = Vec.filled(512, 0)
+    let _ = Win.window_text(window, mut units, 512)
+    text_of(units)
+}
+
+pub fn area_of(window: u64) -> Rect needs { Win } {
+    let edges: Vec<i32> = Vec.filled(4, 0)
+    let _ = Win.dwm_attribute(window, 9, mut edges, 16)
+    Rect { left: edges[0], top: edges[1], right: edges[2], bottom: edges[3] }
+}
+
+priv fn is_cloaked(window: u64) -> bool needs { Win } {
+    let flag: Vec<i32> = [0]
+    let _ = Win.dwm_attribute(window, 14, mut flag, 4)
+    flag[0] != 0
+}
+
+/// Visible top-level windows, front to back.
+pub fn windows() -> Vec<Window> needs { Win } {
+    let out: Vec<Window> = []
+    let at: u64 = Win.top_window(0)
+    let seen: u64 = 0
+    while at != 0 && seen < MAX_WINDOWS {
+        seen += 1
+        if Win.is_visible(at) != 0 && Win.is_minimized(at) == 0 && !is_cloaked(at) {
+            let area: Rect = area_of(at)
+            let app: str = app_of(at)
+            if !area.is_empty() && !is_ours(app) { out.push(Window { id: at, title: title_of(at), app, area }) }
+        }
+        at = Win.next_window(at, 2)
+    }
+    out
+}
+
+pub fn root_at(p: Point) -> u64 needs { Win } {
+    let x: u64 = (p.x.to_i64() & 0xFFFF_FFFF).to_u64()
+    let y: u64 = (p.y.to_i64() & 0xFFFF_FFFF).to_u64()
+    let window: u64 = Win.window_from_point(x | (y << 32))
+    if window == 0 { 0 } else { Win.ancestor(window, 2) }
+}
+
+/// How many pixels one layout point covers on the monitor holding `area`.
+pub fn scale_of(area: Rect) -> f32 needs { Win } {
+    let c: Point = area.center()
+    let x: u64 = (c.x.to_i64() & 0xFFFF_FFFF).to_u64()
+    let y: u64 = (c.y.to_i64() & 0xFFFF_FFFF).to_u64()
+    let dx: u32 = 96
+    let dy: u32 = 96
+    let _ = Win.monitor_dpi(Win.monitor_at(x | (y << 32), 2), 0, mut dx, mut dy)
+    dx.to_f32() / 96.0
+}
+
+/// The folder with the fonts, beside this program or one level above it.
+pub fn assets() -> str needs { Win } {
+    let out: Vec<u16> = Vec.filled(1024, 0)
+    let size: u32 = 1024
+    let this_process: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    let _ = Win.image_name(this_process, 0, mut out, mut size)
+    let path: str = text_of(out)
+    let folder: str = path[0..(path.rfind("\\") ?? 0)].clone()
+    if Win.file_kind(std.sys.utf8_to_utf16_nul("$folder\\assets")) != 0xFFFF_FFFF { "$folder\\assets" } else { "$folder\\..\\assets" }
+}

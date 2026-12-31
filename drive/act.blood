@@ -1,0 +1,404 @@
+namespace blood_drive
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Step {
+    pub action: str
+    @std.Json(omit_empty: true)
+    pub x: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub y: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub to_x: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub to_y: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub button: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub count: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    pub text: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub keys: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub amount: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub ms: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    pub window: Option<u64> = .None
+}
+
+/// Tracks who is using the PC and which window may receive the keyboard.
+pub struct Hands {
+    /// When Blood Drive itself last sent input.
+    pub last_tick: u32
+    priv front: u64
+}
+
+pub const MAX_STEPS: u64 = 12
+pub const MAX_TEXT_UNITS: u64 = 500
+priv const MAX_WAIT_MS: u64 = 3000
+priv const MAX_NOTCHES: i64 = 20
+priv const IDLE_BEFORE_START_MS: u32 = 500
+priv const IDLE_PATIENCE_MS: u64 = 4000
+/// Windows 11 Notepad loses characters when typed faster than this.
+priv const KEY_GAP_MS: u32 = 15
+priv const SETTLE_MS: u32 = 120
+/// Marks input as ours, for tools that inspect dwExtraInfo.
+priv const MARKER: u32 = 0x424C_4F44
+
+priv const MOUSE_MOVE: u32 = 0xC001
+priv const MOUSE_WHEEL: u32 = 0x0800
+priv const KEY_UP: u32 = 0x0002
+priv const KEY_EXTENDED: u32 = 0x0001
+priv const KEY_UNICODE: u32 = 0x0004
+
+// OK and Cancel, a warning icon, Cancel as default, always in front.
+priv const APPROVAL_STYLE: u32 = 0x0005_1131
+
+priv fn stop(why: str) -> Failed { Failed { why: why.clone() } }
+
+priv fn input_tick() -> u32 needs { Win } {
+    let info = LastInput { size: 8, tick: 0 }
+    let _ = Win.last_input(mut info)
+    info.tick
+}
+
+priv fn mouse(dx: i32, dy: i32, data: i32, flags: u32) -> RawInput {
+    RawInput { kind: 0, pad: 0, a: dx, b: dy, c: data, d: flags, e: 0, f: 0, g: MARKER.to_u64() }
+}
+
+/// KEYBDINPUT puts its extra value eight bytes before MOUSEINPUT's.
+priv fn keyboard(vk: u16, scan: u16, flags: u32) -> RawInput {
+    let packed: i64 = vk.to_i64() | (scan.to_i64() << 16)
+    let low: i32 = if packed >= 0x8000_0000 { (packed - 0x1_0000_0000).to_i32() } else { packed.to_i32() }
+    RawInput { kind: 1, pad: 0, a: low, b: flags.to_i32(), c: 0, d: 0, e: MARKER, f: 0, g: 0 }
+}
+
+priv fn key(vk: u16, up: bool) -> RawInput {
+    let flags: u32 = if up { KEY_UP } else { 0 }
+    if is_extended(vk) { flags = flags | KEY_EXTENDED }
+    keyboard(vk, 0, flags)
+}
+
+/// Waits until nobody has touched the mouse or keyboard for a moment.
+pub fn Hands.take(front: u64, own_tick: u32) -> Hands needs { Win } fails { Failed } {
+    let started: u64 = Win.tick()
+    loop {
+        let now: u64 = Win.tick()
+        let last: u32 = input_tick()
+        let idle: u64 = (now & 0xFFFF_FFFF) - std.num.min(last.to_u64(), now & 0xFFFF_FFFF)
+        if last == own_tick || idle >= IDLE_BEFORE_START_MS.to_u64() {
+            return Hands { last_tick: last, front }
+        }
+        if now - started > IDLE_PATIENCE_MS {
+            fail stop("a person is using the mouse or keyboard. Wait, then look again")
+        }
+        Win.sleep(50)
+    }
+}
+
+priv fn Hands.check_free(h: Hands) needs { Win } fails { Failed } {
+    if input_tick() != h.last_tick {
+        fail stop("a person touched the mouse or keyboard, so Blood Drive stopped. Ask before continuing")
+    }
+}
+
+/// Sends input, then remembers its timestamp so later human input stands out.
+priv fn Hands.send(mut h: Hands, events: Vec<RawInput>, gap_ms: u32) needs { Win } fails { Failed } {
+    h.check_free()?
+    let sent: u32 = Win.send_input(events.len().to_u32(), events, 40)
+    if sent.to_u64() != events.len() {
+        fail stop("Windows blocked the input. The app may be running as administrator")
+    }
+    Win.sleep(gap_ms)
+    h.last_tick = input_tick()
+}
+
+priv fn Hands.pause(h: Hands, ms: u64) needs { Win } fails { Failed } {
+    let end: u64 = Win.tick() + ms
+    while Win.tick() < end {
+        h.check_free()?
+        Win.sleep(20)
+    }
+}
+
+priv fn Hands.move_to(mut h: Hands, l: Lines, p: Point) needs { Win } fails { Failed } {
+    let x: i32 = absolute(p.x, Win.metric(76), Win.metric(78))
+    let y: i32 = absolute(p.y, Win.metric(77), Win.metric(79))
+    l.tell(.Pointer { at: p })
+    h.send([mouse(x, y, 0, MOUSE_MOVE)], 30)?
+}
+
+/// Follows the keyboard to a new window only when our own step opened it in the same app.
+priv fn Hands.follow(mut h: Hands, clicked: u64) needs { Win } fails { Failed } {
+    h.pause(SETTLE_MS.to_u64())?
+    let now: u64 = Win.foreground()
+    if now == h.front || now == 0 { return }
+    if now == clicked || process_of(now) == process_of(h.front) || (clicked != 0 && process_of(now) == process_of(clicked)) {
+        h.front = now
+    }
+}
+
+priv fn Hands.check_front(h: Hands) needs { Win } fails { Failed } {
+    if Win.foreground() != h.front {
+        fail stop("another window came to the front, so nothing was typed. Look again")
+    }
+    for vk in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN] {
+        if Win.key_state(vk.to_i32()) < 0 { fail stop("a modifier key is being held down") }
+    }
+}
+
+/// Asks the person at the PC on a card that only their mouse can press.
+priv fn Hands.approve(mut h: Hands, l: Lines, what: str, app: str, why: str) needs { Win } fails { Failed } {
+    while l.answers.try_recv() is .Ok(_) {}
+    l.tell(.Ask { question: Question { what: "Blood Drive wants to $what", app: app.clone(), why: sentence(why) } })
+    let answer: Answer = match l.answers.recv_timeout((APPROVAL_MS + 5_000) * 1_000_000) {
+        .Ok(a) => a,
+        .Err(_) => .TimedOut,
+    }
+    if answer is .NoCard { answer = plain_box(what, app, why) }
+    match answer {
+        .Allowed => (),
+        .TimedOut => fail stop("nobody answered the approval card within a minute, so the step was not sent"),
+        _ => fail stop("the person declined: $what. Do not try it another way"),
+    }
+    Win.sleep(200)
+    if Win.foreground() != h.front {
+        let _ = Win.set_foreground(h.front)
+        Win.sleep(200)
+    }
+    h.last_tick = input_tick()
+}
+
+/// The Windows message box, for when the card cannot be drawn.
+priv fn plain_box(what: str, app: str, why: str) -> Answer needs { Win } {
+    let text: str = "Blood Drive wants to $what\n\nApp: $app\nReason: $why\n\nPress OK to allow this one step."
+    let answer: i32 = Win.message_box(
+        0, std.sys.utf8_to_utf16_nul(text), std.sys.utf8_to_utf16_nul("Blood Drive"), APPROVAL_STYLE, 0, APPROVAL_MS.to_u32(),
+    )
+    if answer == 1 { .Allowed } else if answer == 32000 { .TimedOut } else { .Declined }
+}
+
+priv fn sentence(why: str) -> str {
+    if why.is_empty() { return "" }
+    let first: str = std.text.ascii_upper_str(why[0..1].clone())
+    "$first${why[1..]}."
+}
+
+priv fn Hands.enforce(mut h: Hands, l: Lines, verdict: Verdict, what: str, app: str) needs { Win } fails { Failed } {
+    match verdict {
+        .Allow => (),
+        .Refuse { why } => fail stop("refused to $what: $why"),
+        .Ask { why } => h.approve(l, what, app, why)?,
+    }
+}
+
+priv fn target_at(r: Reader, p: Point) -> Target needs { Win, Com, std.Unsafe } {
+    let window: u64 = root_at(p)
+    let app: str = app_of(window)
+    match r.at(p) {
+        .Some(c) => Target { app, title: title_of(window), label: c.label.clone(), kind: c.kind, password: c.password },
+        .None => Target { app, known: false },
+    }
+}
+
+priv fn focused_target(r: Reader, front: u64) -> Target needs { Win, Com, std.Unsafe } {
+    let app: str = app_of(front)
+    match r.focused() {
+        .Some(c) => Target { app, title: title_of(front), label: c.label.clone(), kind: c.kind, password: c.password },
+        .None => Target { app, known: false },
+    }
+}
+
+priv fn point_in(v: View, x: Option<i64>, y: Option<i64>) -> Point fails { Failed } {
+    let .Some(px) = x else { fail stop("this step needs x and y") }
+    let .Some(py) = y else { fail stop("this step needs x and y") }
+    let .Some(p) = image_to_desktop(px, py, v.picture, v.source) else {
+        fail stop("($px, $py) is outside the ${v.picture.w}x${v.picture.h} picture")
+    }
+    p
+}
+
+priv fn described(t: Target) -> str {
+    if t.label.is_empty() { "an unnamed ${kind_name(t.kind)}" } else { "${kind_name(t.kind)} \"${t.label}\"" }
+}
+
+priv fn require_same(v: View, p: Point) needs { Win } fails { Failed } {
+    if !v.still_shows(p)? {
+        fail stop("that part of the screen changed since view ${v.id}. Look again before clicking")
+    }
+}
+
+/// Runs every check for a pointer step and moves the pointer there.
+priv fn Hands.aim(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, verb: str) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    h.check_free()?
+    require_same(v, p)?
+    let t: Target = target_at(r, p)
+    let what: str = "$verb ${described(t)}"
+    let verdict: Verdict = judge_click(v.mode, t)
+    h.enforce(l, verdict, what, t.app)?
+    if verdict is .Ask { .. } { require_same(v, p)? }
+    h.move_to(l, p)?
+    what
+}
+
+priv fn button_flags(name: str) -> (u32, u32) needs { Win } fails { Failed } {
+    let swapped: bool = Win.metric(23) != 0
+    match name {
+        "left" => if swapped { (0x0008, 0x0010) } else { (0x0002, 0x0004) },
+        "right" => if swapped { (0x0002, 0x0004) } else { (0x0008, 0x0010) },
+        "middle" => (0x0020, 0x0040),
+        _ => fail stop("button must be left, right or middle"),
+    }
+}
+
+/// The key events for one piece of text, one group per character.
+pub fn typing_events(text: str) -> Vec<Vec<RawInput>> {
+    let out: Vec<Vec<RawInput>> = []
+    let units: Vec<u16> = std.sys.utf8_to_utf16_nul(text)
+    let i: u64 = 0
+    while i + 1 < units.len() {
+        let u: u16 = units[i]
+        if u == '\n' {
+            out.push([key(VK_RETURN, false), key(VK_RETURN, true)])
+        } else if u == '\t' {
+            out.push([key(VK_TAB, false), key(VK_TAB, true)])
+        } else if std.utf16.is_high_surrogate(u) && i + 2 < units.len() {
+            let low: u16 = units[i + 1]
+            out.push([
+                keyboard(0, u, KEY_UNICODE), keyboard(0, low, KEY_UNICODE),
+                keyboard(0, u, KEY_UNICODE | KEY_UP), keyboard(0, low, KEY_UNICODE | KEY_UP),
+            ])
+            i += 1
+        } else {
+            out.push([keyboard(0, u, KEY_UNICODE), keyboard(0, u, KEY_UNICODE | KEY_UP)])
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn Hands.click(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let p: Point = point_in(v, s.x, s.y)?
+    let count: u64 = s.count ?? 1
+    if count == 0 || count > 3 { fail stop("count must be 1, 2 or 3") }
+    let (down, up) = button_flags(s.button ?? "left")?
+    let did: str = h.aim(r, l, v, p, "click")?
+    let window: u64 = root_at(p)
+    l.tell(.Click)
+    for _ in 0..count { h.send([mouse(0, 0, 0, down), mouse(0, 0, 0, up)], 40)? }
+    h.follow(window)?
+    did
+}
+
+priv fn Hands.drag(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let from: Point = point_in(v, s.x, s.y)?
+    let to: Point = point_in(v, s.to_x, s.to_y)?
+    let end: Target = target_at(r, to)
+    if is_protected(end.app) { fail stop("${end.app} is protected") }
+    if is_terminal(end.app) { h.enforce(l, judge_click(v.mode, end), "drop something on ${end.app}", end.app)? }
+    let (down, up) = button_flags("left")?
+    let did: str = h.aim(r, l, v, from, "drag")?
+    h.send([mouse(0, 0, 0, down)], 60)?
+    try {
+        for i in 1..=10 {
+            let k: i32 = i.to_i32()
+            h.move_to(l, Point { x: from.x + (to.x - from.x) * k / 10, y: from.y + (to.y - from.y) * k / 10 })?
+        }
+    } catch {
+        e => {
+            let _ = Win.send_input(1, [mouse(0, 0, 0, up)], 40)
+            fail e
+        }
+    }
+    h.send([mouse(0, 0, 0, up)], 60)?
+    h.follow(root_at(to))?
+    did
+}
+
+priv fn Hands.scroll(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let p: Point = point_in(v, s.x, s.y)?
+    let amount: i64 = s.amount ?? 3
+    if amount == 0 || amount > MAX_NOTCHES || amount < -MAX_NOTCHES { fail stop("amount must be -$MAX_NOTCHES to $MAX_NOTCHES, and not 0") }
+    let app: str = app_of(root_at(p))
+    if is_protected(app) || app.is_empty() { fail stop("that app is protected or unknown") }
+    if v.mode is .Strict { h.approve(l, "scroll", app, "strict mode asks before every action")? }
+    h.move_to(l, p)?
+    let notch: i32 = if amount > 0 { -120 } else { 120 }
+    for _ in 0..(if amount > 0 { amount } else { -amount }) { h.send([mouse(0, 0, notch, MOUSE_WHEEL)], 20)? }
+    "scroll $amount in $app"
+}
+
+priv fn Hands.type_text(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let .Some(text) = s.text else { fail stop("type needs text") }
+    let units: u64 = std.sys.utf8_to_utf16_nul(text).len() - 1
+    if units == 0 || units > MAX_TEXT_UNITS { fail stop("type 1 to $MAX_TEXT_UNITS characters per step") }
+    if !typable(text) { fail stop("the text has control characters. Use the key action for keys") }
+    h.check_front()?
+    let t: Target = focused_target(r, h.front)
+    h.enforce(l, judge_text(v.mode, t, text), "type: $text", t.app)?
+    for group in typing_events(text) {
+        h.check_front()?
+        h.send(group, KEY_GAP_MS)?
+    }
+    h.follow(0)?
+    "type $units characters into ${described(t)}"
+}
+
+priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    let .Some(text) = s.keys else { fail stop("key needs keys, such as ctrl+s") }
+    let chord: Chord = parse_chord(text) catch { e => fail stop(e.describe()) }
+    h.check_front()?
+    let t: Target = focused_target(r, h.front)
+    h.enforce(l, judge_chord(v.mode, t, chord), "press $text", t.app)?
+    h.check_front()?
+    let events: Vec<RawInput> = []
+    for vk in chord.keys { events.push(key(vk, false)) }
+    let i: u64 = chord.keys.len()
+    while i > 0 {
+        i -= 1
+        events.push(key(chord.keys[i], true))
+    }
+    h.send(events, 40)?
+    h.follow(0)?
+    "press $text"
+}
+
+priv fn Hands.focus(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win } fails { Failed } {
+    let .Some(window) = s.window else { fail stop("focus needs a window id from the status tool") }
+    let app: str = app_of(window)
+    if app.is_empty() || is_protected(app) { fail stop("that window is protected or gone") }
+    if v.mode is .Strict { h.approve(l, "switch windows", app, "strict mode asks before every action")? }
+    // Windows only lets the process that sent the latest input change the front window.
+    h.send([mouse(0, 0, 0, 0x0001)], 20)?
+    let _ = Win.set_foreground(window)
+    Win.sleep(SETTLE_MS)
+    if Win.foreground() != window { fail stop("Windows did not bring $app to the front") }
+    h.front = window
+    "switch to $app"
+}
+
+/// Runs one step and says what it did.
+pub fn Hands.run(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
+    if v.mode is .Look { fail stop("Blood Drive is in look mode, so it cannot send input") }
+    match s.action {
+        "click" => h.click(r, l, v, s)?,
+        "move" => {
+            let p: Point = point_in(v, s.x, s.y)?
+            h.move_to(l, p)?
+            "move the pointer"
+        },
+        "drag" => h.drag(r, l, v, s)?,
+        "scroll" => h.scroll(r, l, v, s)?,
+        "type" => h.type_text(r, l, v, s)?,
+        "key" => h.press(r, l, v, s)?,
+        "focus" => h.focus(l, v, s)?,
+        "wait" => {
+            let ms: u64 = std.num.min(s.ms ?? 500, MAX_WAIT_MS)
+            h.pause(ms)?
+            "wait $ms ms"
+        },
+        _ => fail stop("unknown action \"${s.action}\""),
+    }
+}

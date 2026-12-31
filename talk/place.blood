@@ -1,0 +1,82 @@
+/// Where the drop sits, on any monitor and at any scale.
+namespace blood_talk
+
+/// The middle of the drop, in screen pixels.
+@derive(Copy, Eq, Show)
+@repr(C)
+pub struct Dot {
+    pub x: i32
+    pub y: i32
+}
+
+pub const DROP: f32 = 56.0
+priv const EDGE: f32 = 4.0
+
+/// The drop's place, and the part of its monitor that the taskbar leaves free, in layout points.
+@derive(Copy, Eq, Show)
+pub struct Floor {
+    pub left: f32
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+    /// The middle of the drop.
+    pub x: f32
+    pub y: f32
+}
+
+/// Layout points count from the monitor's own corner, which is given in pixels.
+priv fn points(px: i32, corner: i32, scale: f32) -> f32 { corner.to_f32() + (px - corner).to_f32() / scale }
+
+/// Finds the place for `spot`, or for the top middle. A spot outside the free area moves to its edge.
+pub fn floor_at(screen: Area, free: Area, scale: f32, spot: Option<Dot>) -> Floor {
+    let half: f32 = DROP / 2.0 + EDGE
+    let f = Floor { left: points(free.left, screen.left, scale), top: points(free.top, screen.top, scale), right: points(free.right, screen.left, scale), bottom: points(free.bottom, screen.top, scale), x: 0.0, y: 0.0 }
+    let (x, y): (f32, f32) = match spot {
+        .Some(s) => (points(s.x, screen.left, scale), points(s.y, screen.top, scale)),
+        .None => ((f.left + f.right) / 2.0, f.top + half),
+    }
+    f.x = std.num.clamp(x, f.left + half, f.right - half)
+    f.y = std.num.clamp(y, f.top + half, f.bottom - half)
+    f
+}
+
+/// Where a box of this size goes: under the drop, or above it in the lower half of the screen.
+pub fn Floor.beside(f: Floor, size: ui.Size) -> ui.app.Point {
+    let x: f32 = std.num.clamp(f.x - size.w / 2.0, f.left + EDGE, std.num.max(f.left + EDGE, f.right - size.w - EDGE))
+    let gap: f32 = DROP / 2.0 + 2.0
+    let below: bool = f.y < (f.top + f.bottom) / 2.0
+    ui.app.Point.new(std.f32.round(x), std.f32.round(if below { f.y + gap } else { f.y - gap - size.h }))
+}
+
+/// Follows the mouse while the person drags the drop.
+pub struct Drag {
+    pub held: bool = false
+    pub armed: bool = false
+    pub moving: bool = false
+    pub from: Dot = Dot { x: 0, y: 0 }
+    pub grip: Dot = Dot { x: 0, y: 0 }
+}
+
+/// A smaller movement is still a click.
+priv const SLIP: i32 = 6
+
+/// Takes the mouse's state. `on_drop` says whether the pointer is over the drop, and `middle` where the drop is.
+/// Returns the drop's new middle while it moves.
+pub fn Drag.follow(mut d: Drag, down: bool, at: Dot, on_drop: bool, middle: Dot) -> Option<Dot> {
+    if !down {
+        d.held = false
+        d.armed = false
+        d.moving = false
+        return .None
+    }
+    if !d.held {
+        d.held = true
+        d.armed = on_drop
+        d.from = at
+        d.grip = Dot { x: at.x - middle.x, y: at.y - middle.y }
+    }
+    if !d.armed { return .None }
+    let far: i32 = std.num.max((at.x - d.from.x).abs(), (at.y - d.from.y).abs())
+    if far >= SLIP { d.moving = true }
+    if d.moving { .Some(Dot { x: at.x - d.grip.x, y: at.y - d.grip.y }) } else { .None }
+}

@@ -1,0 +1,66 @@
+namespace blood_talk
+
+priv fn area(left: i32, top: i32, right: i32, bottom: i32) -> Area { Area { left, top, right, bottom } }
+
+test "without a spot the drop is at the top middle" {
+    let f = floor_at(area(0, 0, 3440, 1440), area(0, 0, 3440, 1392), 1.0, .None)
+    assert f.x == 1720.0 && f.y == 32.0
+}
+
+test "a spot on a scaled second monitor uses that monitor's own points" {
+    let f = floor_at(area(3440, 0, 7280, 2160), area(3440, 0, 7280, 2088), 1.5, .Some(Dot { x: 4940, y: 600 }))
+    assert f.x == 4440.0 && f.y == 400.0
+}
+
+test "a spot that is off the screen moves to the edge" {
+    let f = floor_at(area(0, 0, 1920, 1080), area(0, 0, 1920, 1032), 1.0, .Some(Dot { x: 9000, y: -50 }))
+    assert f.x == 1888.0 && f.y == 32.0
+}
+
+test "the bubble stays on screen and moves above a low drop" {
+    let screen = area(0, 0, 1920, 1080)
+    let size = ui.Size { w: 300.0, h: 100.0 }
+    let high = floor_at(screen, screen, 1.0, .Some(Dot { x: 40, y: 40 })).beside(size)
+    assert high.x == 4.0 && high.y == 70.0
+    let low = floor_at(screen, screen, 1.0, .Some(Dot { x: 1880, y: 1000 })).beside(size)
+    assert low.x == 1616.0 && low.y == 870.0
+}
+
+test "a drag starts on the drop and after a clear movement" {
+    let d = Drag {}
+    let middle = Dot { x: 100, y: 100 }
+    assert d.follow(true, Dot { x: 110, y: 105 }, true, middle) is .None
+    assert d.follow(true, Dot { x: 113, y: 105 }, true, middle) is .None
+    assert d.follow(true, Dot { x: 210, y: 205 }, false, middle) == .Some(Dot { x: 200, y: 200 })
+    assert d.follow(true, Dot { x: 110, y: 105 }, true, middle) == .Some(middle)
+    assert d.follow(false, Dot { x: 110, y: 105 }, true, middle) is .None
+    assert d.follow(true, Dot { x: 500, y: 500 }, false, middle) is .None
+    assert d.follow(true, Dot { x: 100, y: 100 }, true, middle) is .None
+}
+
+test "a drag is not a click" {
+    let b = Bar { phase: .Idle, ears_ready: true, dragged: true }
+    let out: Vec<Wish> = []
+    b.take(.Press, mut out)
+    assert b.phase == .Idle
+    b.take(.Press, mut out)
+    assert b.phase == .Listening
+}
+
+test "the spot and click-through are saved, and the spot can be reset" {
+    let b = Bar { settings: Settings { spot: .Some(Dot { x: -300, y: 40 }), through: true } }
+    let back: Settings = read_settings(b.settings.to_text())
+    assert back.spot == .Some(Dot { x: -300, y: 40 }) && back.through
+    let out: Vec<Wish> = []
+    b.change(.ResetSpot, mut out)
+    assert read_settings(b.settings.to_text()).spot is .None
+    assert out[out.len() - 1] is .Save
+}
+
+test "clicks pass through only while the tray icon can open the menu" {
+    let b = Bar { settings: Settings { through: true } }
+    let out: Vec<Wish> = []
+    assert b.through()
+    b.learn(.TrayReady { on: false }, mut out)
+    assert !b.through()
+}

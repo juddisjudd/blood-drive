@@ -1,0 +1,68 @@
+/// Blood Drive: lets an MCP client such as Claude Code see and use a Windows desktop.
+Package {
+    name: "blood_drive"
+    version: "0.0.1"
+    entry: "blood_drive.main"
+    deps: [
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "blood_paint", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "BitBlt",
+            "CloseHandle",
+            "CoCreateInstance",
+            "CoInitializeEx",
+            "CreateCompatibleBitmap",
+            "CreateCompatibleDC",
+            "DeleteDC",
+            "DeleteObject",
+            "EnumDisplayDevicesW",
+            "EnumDisplaySettingsW",
+            "GetAncestor",
+            "GetAsyncKeyState",
+            "GetDC",
+            "GetDIBits",
+            "CreateBitmap",
+            "CreateIconIndirect",
+            "GetFileAttributesW",
+            "GetIconInfo",
+            "GetObjectW",
+            "LoadCursorW",
+            "SetSystemCursor",
+            "SystemParametersInfoW",
+            "GetForegroundWindow",
+            "GetLastInputInfo",
+            "GetSystemMetrics",
+            "GetTickCount64",
+            "GetTopWindow",
+            "GetWindow",
+            "GetWindowTextW",
+            "GetWindowThreadProcessId",
+            "DwmGetWindowAttribute",
+            "IsIconic",
+            "IsWindowVisible",
+            "GetDpiForMonitor",
+            "MessageBoxTimeoutW",
+            "MonitorFromPoint",
+            "OpenProcess",
+            "QueryFullProcessImageNameW",
+            "ReleaseDC",
+            "SelectObject",
+            "SendInput",
+            "SetForegroundWindow",
+            "SetProcessDpiAwarenessContext",
+            "Sleep",
+            "SysFreeString",
+            "SysStringLen",
+            "WindowFromPoint",
+            "memcpy",
+            "@indirect",
+        ]
+        windows: Link { libs: ["user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shcore"] }
+    }
+}

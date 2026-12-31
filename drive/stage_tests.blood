@@ -1,0 +1,77 @@
+namespace blood_drive
+
+priv fn asking() -> Stage {
+    let s = Stage {}
+    s.tick(1_000)
+    s.take(.Ask { question: Question { what: "click", app: "a.exe", why: "" } })
+    s
+}
+
+test "a click already on its way cannot approve" {
+    let s: Stage = asking()
+    s.tick(1_000 + ARMING_MS - 1)
+    s.decide(.Allowed)
+    assert s.settle() is .None
+    s.tick(1_000 + ARMING_MS)
+    s.decide(.Allowed)
+    assert s.settle() == .Some(Answer.Allowed)
+    assert s.quiet()
+}
+
+test "declining works at once and cannot be overturned" {
+    let s: Stage = asking()
+    s.decide(.Declined)
+    s.tick(5_000)
+    s.decide(.Allowed)
+    assert s.settle() == .Some(Answer.Declined)
+}
+
+test "an unanswered card times out" {
+    let s: Stage = asking()
+    s.tick(1_000 + APPROVAL_MS)
+    assert s.settle() == .Some(Answer.TimedOut)
+}
+
+test "marks leave by themselves and when Claude starts working" {
+    let s = Stage {}
+    let area = Rect { left: 0, top: 0, right: 9, bottom: 9 }
+    s.take(.Marks { marks: [Mark { shape: .Box, area, label: "" }], seconds: 2 })
+    assert s.glass_on()
+    s.tick(2_000)
+    assert s.quiet()
+    s.take(.Marks { marks: [Mark { shape: .Box, area, label: "" }], seconds: 2 })
+    s.take(.Working { on: true })
+    assert s.marks.is_empty()
+}
+
+test "the pointer is red while driving and just after" {
+    let s = Stage {}
+    s.tick(1_000)
+    assert !s.driving()
+    s.take(.Working { on: true })
+    assert s.driving()
+    s.take(.Ask { question: Question { what: "click", app: "a.exe", why: "" } })
+    assert !s.driving()
+    s.decide(.Declined)
+    let _ = s.settle()
+    s.take(.Working { on: false })
+    assert s.driving()
+    s.tick(1_000 + BETWEEN_STEPS_MS)
+    assert !s.driving()
+    s.take(.Working { on: false })
+    s.touched = true
+    assert !s.driving()
+}
+
+test "a pointer turns red and keeps its edge" {
+    let p: Vec<u8> = [255, 255, 255, 255, 0, 0, 0, 200]
+    redden(mut p)
+    assert p == [0x35, 0x1B, 0xE0, 255, 0, 0, 0, 200]
+    let m: Vec<u8> = redden_masks([255, 255, 255, 0, 255, 255, 255, 0, 0, 0, 0, 0, 255, 255, 255, 0])
+    assert m == [0, 0, 0, 0, 0x35, 0x1B, 0xE0, 255]
+}
+
+test "long text is shortened on whole characters" {
+    assert shorten("héllo\nworld", 5) == "héllo…"
+    assert shorten("ok", 5) == "ok"
+}

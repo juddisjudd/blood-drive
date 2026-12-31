@@ -1,0 +1,86 @@
+namespace blood_talk
+
+test "at rest only the drop shows" {
+    let b = Bar { phase: .Idle, ears_ready: true, now: 100 }
+    assert !b.speaking_up()
+    b.reply = "Done."
+    assert b.speaking_up()
+    assert !b.settle()
+    b.now = 60_000
+    assert b.settle()
+    assert !b.speaking_up() && !b.hidden
+}
+
+test "a long answer stays longer than a short one" {
+    let short = Bar { phase: .Idle, reply: "Done.", now: 1 }
+    let long = Bar { phase: .Idle, reply: "word ".repeat(60), now: 1 }
+    assert !short.settle() && !long.settle()
+    short.now = 8_000
+    long.now = 8_000
+    assert short.settle() && !long.settle()
+}
+
+test "a new problem gets its own time on screen" {
+    let b = Bar { phase: .Idle, ears_ready: true, reply: "Done.", now: 1 }
+    let out: Vec<Wish> = []
+    let _ = b.settle()
+    b.now = 6_000
+    b.learn(.Trouble { why: "The microphone is unavailable" }, mut out)
+    b.now = 7_000
+    assert !b.settle()
+    assert b.speaking_up()
+}
+
+test "the first bubble shows how to start and then leaves" {
+    let b = Bar { now: 50 }
+    let out: Vec<Wish> = []
+    assert !b.speaking_up()
+    b.learn(.Ready, mut out)
+    assert b.speaking_up() && b.inviting()
+    b.now = 9_000
+    assert b.settle() && !b.speaking_up()
+}
+
+test "the drop talks, sends and stops" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.take(.Press, mut out)
+    assert b.phase == .Listening
+    b.take(.Press, mut out)
+    assert b.phase == .Hearing
+    b.learn(.Heard { text: "open my notes" }, mut out)
+    b.take(.Press, mut out)
+    assert b.phase == .Idle && b.headline() == "Stopped."
+    b.take(.Dismiss, mut out)
+    assert !b.speaking_up()
+}
+
+test "a click cannot dismiss a request that is running" {
+    let b = Bar { phase: .Thinking, ears_ready: true, question: "open my notes" }
+    let out: Vec<Wish> = []
+    b.take(.Dismiss, mut out)
+    assert b.phase is .Thinking && b.above() == "open my notes"
+}
+
+test "typing from the tray brings the drop out for one request" {
+    let b = Bar { phase: .Idle, ears_ready: true, tray_ready: true, hidden: true }
+    let out: Vec<Wish> = []
+    b.learn(.Tray { act: .Type { from: 7 } }, mut out)
+    assert out[out.len() - 1] is .TakeKeyboard { from } && from == 7
+    assert b.typing && !b.hidden && !b.speaking_up()
+    b.take(.Leave, mut out)
+    b.now = 1
+    let _ = b.settle()
+    b.now = 60_000
+    let _ = b.settle()
+    assert b.hidden
+}
+
+test "text wraps at spaces and long words are cut" {
+    assert wrapped("Done.", 15.0, 340.0).0 == 1
+    assert wrapped("one\ntwo", 15.0, 340.0).0 == 2
+    assert wrapped("m".repeat(60), 15.0, 340.0).0 == 3
+    assert wrapped("word ".repeat(30).trim(), 15.0, 340.0).1 <= 340.0
+    assert fitted("short", 12.5, 340.0) == "short"
+    assert width_of(fitted("long words ".repeat(20), 12.5, 340.0), 12.5) <= 340.0
+}

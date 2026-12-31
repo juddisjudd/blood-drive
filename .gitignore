@@ -1,0 +1,8 @@
+.toolchain/
+.blood/
+.cache/
+build/
+models/
+talk/vendor/
+dist/
+__pycache__/

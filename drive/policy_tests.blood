@@ -1,0 +1,112 @@
+namespace blood_drive
+
+priv fn button(label: str) -> Target {
+    Target { app: "app.exe", label: label.clone(), kind: KIND_BUTTON }
+}
+
+priv fn asks(v: Verdict) -> bool { v is .Ask { .. } }
+
+priv fn refuses(v: Verdict) -> bool { v is .Refuse { .. } }
+
+test "risky buttons ask first" {
+    for label in ["Delete", "Send", "Place order", "Buy now", "Don't save", "Sign out", "DELETE FILE", "Submit (3)"] {
+        assert asks(judge_click(.Guarded, button(label)))
+    }
+}
+
+test "ordinary buttons go straight through" {
+    for label in ["Search", "Open", "Next", "Settings", "Sender details", "Postal code", "Payload"] {
+        assert judge_click(.Guarded, button(label)) == .Allow
+    }
+}
+
+test "risky words inside a text box or a long paragraph do not ask" {
+    let box = Target { app: "notepad.exe", label: "send", kind: KIND_EDIT }
+    assert judge_click(.Guarded, box) == .Allow
+    let long = "Please send the report before Friday so that the team can review it and reply to everybody in time"
+    assert risky_word(long) == .None
+}
+
+test "look mode never sends input" {
+    let chord = Chord { keys: [VK_TAB] }
+    assert refuses(judge_click(.Look, button("Open")))
+    assert refuses(judge_text(.Look, button("Open"), "hi"))
+    assert refuses(judge_chord(.Look, button("Open"), chord))
+}
+
+test "strict mode asks about everything" {
+    assert asks(judge_click(.Strict, button("Open")))
+    assert asks(judge_text(.Strict, button("Open"), "hi"))
+}
+
+test "password fields and password managers are refused in every mode" {
+    let field = Target { app: "chrome.exe", kind: KIND_EDIT, password: true }
+    for mode in [Mode.Look, Mode.Guarded, Mode.Strict] {
+        assert refuses(judge_text(mode, field, "hi"))
+        assert refuses(judge_click(mode, Target { app: "KeePassXC.exe" }))
+        assert refuses(judge_text(mode, Target { app: "1Password.exe" }, "hi"))
+    }
+    assert refuses(judge_chord(.Guarded, field, Chord { keys: [VK_BACK] }))
+}
+
+test "an agent cannot approve its own terminal prompts" {
+    let term = Target { app: "WindowsTerminal.exe", kind: KIND_EDIT }
+    assert asks(judge_text(.Guarded, term, "hi"))
+    assert asks(judge_click(.Guarded, term))
+    assert asks(judge_chord(.Guarded, term, Chord { keys: [0x59] }))
+}
+
+test "an unidentified app is refused" {
+    assert refuses(judge_click(.Guarded, Target { app: "" }))
+}
+
+test "dangerous chords ask or are refused" {
+    let t = button("")
+    assert asks(judge_chord(.Guarded, t, Chord { keys: [VK_MENU, VK_F4] }))
+    assert asks(judge_chord(.Guarded, t, Chord { keys: [VK_LWIN, 0x52] }))
+    assert asks(judge_chord(.Guarded, t, Chord { keys: [VK_DELETE] }))
+    assert asks(judge_chord(.Guarded, t, Chord { keys: [VK_CONTROL, VK_RETURN] }))
+    assert refuses(judge_chord(.Guarded, t, Chord { keys: [VK_LWIN, 0x4C] }))
+    assert asks(judge_chord(.Guarded, button("Send"), Chord { keys: [VK_RETURN] }))
+}
+
+test "delete is ordinary inside a text box" {
+    let box = Target { app: "notepad.exe", kind: KIND_EDIT }
+    assert judge_chord(.Guarded, box, Chord { keys: [VK_DELETE] }) == .Allow
+}
+
+test "chords parse with modifiers first" {
+    assert parse_chord("Ctrl+Shift+S")? == Chord { keys: [VK_CONTROL, VK_SHIFT, 0x53] }
+    assert parse_chord("enter")? == Chord { keys: [VK_RETURN] }
+    assert (try parse_chord("s+ctrl")) == .Err(KeyError.ModifiersMustComeFirst)
+    assert (try parse_chord("ctrl+banana")) == .Err(KeyError.Unknown { name: "banana" })
+    assert (try parse_chord("")) == .Err(KeyError.Empty)
+}
+
+test "control characters cannot be typed" {
+    assert typable("hello\n\tworld é 漢")
+    assert !typable("\u{1b}[31m")
+}
+
+test "a button without a name asks" {
+    assert asks(judge_click(.Guarded, button("")))
+    assert judge_click(.Guarded, Target { app: "blender.exe", known: false }) == .Allow
+}
+
+test "enter asks only where it sends" {
+    let enter = Chord { keys: [VK_RETURN] }
+    let slack = Target { app: "Slack.exe", kind: KIND_EDIT }
+    let gmail = Target { app: "chrome.exe", title: "Inbox - Gmail - Google Chrome", kind: KIND_EDIT }
+    let docs = Target { app: "chrome.exe", title: "Report - Google Docs", kind: KIND_EDIT }
+    assert asks(judge_chord(.Guarded, slack, enter))
+    assert asks(judge_chord(.Guarded, gmail, enter))
+    assert judge_chord(.Guarded, docs, enter) == .Allow
+    assert judge_chord(.Guarded, slack, Chord { keys: [VK_SHIFT, VK_RETURN] }) == .Allow
+    assert asks(judge_text(.Guarded, slack, "one\ntwo"))
+    assert judge_text(.Guarded, slack, "one two") == .Allow
+}
+
+test "Blood Drive cannot be told to press its own buttons" {
+    assert refuses(judge_click(.Guarded, Target { app: "blood-drive.exe" }))
+    assert refuses(judge_click(.Guarded, Target { app: "blood-drive-talk.exe" }))
+}

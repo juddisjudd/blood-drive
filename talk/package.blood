@@ -1,0 +1,35 @@
+Package {
+    name: "blood_talk"
+    entry: "blood_talk.main"
+    caps: [.Env, .Fs, .Process, .Stdio, .Scheduler, .Clock]
+    deps: [
+        Dep { name: "blood_paint", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "transcribe_*",
+            "waveInOpen", "waveInClose", "waveInPrepareHeader", "waveInUnprepareHeader",
+            "waveInAddBuffer", "waveInStart", "waveInReset",
+            "waveOutOpen", "waveOutClose", "waveOutPrepareHeader", "waveOutUnprepareHeader", "waveOutWrite", "waveOutReset",
+            "CoCreateInstance", "CoTaskMemAlloc", "CoTaskMemFree", "CoInitializeEx",
+            "GetAsyncKeyState", "GetForegroundWindow", "ShowWindow", "IsIconic", "SetForegroundWindow", "GetWindowThreadProcessId",
+            "GetCurrentProcessId", "GetSystemMetrics", "GetTickCount64", "_putenv_s", "SetProcessDpiAwarenessContext",
+            "SystemParametersInfoW", "Sleep", "FindWindowW",
+            "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW", "DefWindowProcW", "PostMessageW", "GetMessageW", "DispatchMessageW",
+            "RegisterWindowMessageW", "GetModuleHandleW", "LoadImageW", "DestroyIcon", "Shell_NotifyIconW", "ShellExecuteW", "CreatePopupMenu", "AppendMenuW",
+            "DestroyMenu", "TrackPopupMenu", "GetCursorPos", "RegSetKeyValueW", "RegDeleteKeyValueW", "RegGetValueW", "blood_drive_tray_message",
+            "MonitorFromPoint", "GetMonitorInfoW", "GetDpiForMonitor", "WindowFromPoint",
+            "@indirect",
+        ]
+        windows: Link {
+            libs: [
+                "transcribe", "ggml", "ggml-cpu", "ggml-vulkan", "ggml-base", "vulkan-1",
+                "msvcprt", "advapi32", "winmm", "ole32", "user32", "shell32", "shcore", "delayimp",
+            ]
+            ld_flags: ["-Lvendor/transcribe/lib", "-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:vulkan-1.dll"]
+        }
+    }
+}

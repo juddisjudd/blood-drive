@@ -1,0 +1,120 @@
+namespace blood_talk
+
+priv fn ready() -> Bar { Bar { phase: .Idle, ears_ready: true } }
+
+priv fn asked(b: Bar) -> bool { b.phase is .Thinking }
+
+priv fn said(out: Vec<Wish>) -> str {
+    let all: str = ""
+    for w in out {
+        if w is .Say { text } { all.push("[$text]") }
+    }
+    all
+}
+
+test "holding the key hears, writes and asks" {
+    let b: Bar = ready()
+    let out: Vec<Wish> = []
+    b.start_listening(false, mut out)
+    b.learn(.Words { text: "open" }, mut out)
+    assert b.headline() == "open"
+    b.finish_listening(mut out)
+    b.learn(.Heard { text: "Open the notes" }, mut out)
+    assert asked(b)
+    assert b.above() == "Open the notes"
+    assert out[out.len() - 1] is .Ask { .. }
+}
+
+test "silence asks nothing" {
+    let b: Bar = ready()
+    let out: Vec<Wish> = []
+    b.start_listening(true, mut out)
+    b.learn(.Heard { text: "" }, mut out)
+    assert b.phase == .Idle
+    assert b.headline() == "Hold Right Ctrl and talk"
+}
+
+test "words that arrive after a cancel are ignored" {
+    let b: Bar = ready()
+    let out: Vec<Wish> = []
+    b.start_listening(false, mut out)
+    b.drop_listening(mut out)
+    b.learn(.Heard { text: "delete everything" }, mut out)
+    assert b.phase == .Idle
+}
+
+test "talking over Claude interrupts it" {
+    let b: Bar = ready()
+    let out: Vec<Wish> = []
+    b.start_listening(false, mut out)
+    b.finish_listening(mut out)
+    b.learn(.Heard { text: "one" }, mut out)
+    out.clear()
+    b.start_listening(false, mut out)
+    assert out[0] is .Interrupt
+    assert b.phase == .Listening
+}
+
+test "replies are spoken by the sentence and once" {
+    let b: Bar = Bar { phase: .Thinking, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.learn(.Reply { text: "Done. The file" }, mut out)
+    b.learn(.Reply { text: " is **open**." }, mut out)
+    b.learn(.Done, mut out)
+    assert said(out) == "[Done.][The file is open.]"
+    assert b.headline() == "Done. The file is **open**."
+}
+
+test "a muted bar shows replies and says nothing" {
+    let b: Bar = Bar { phase: .Thinking, ears_ready: true, settings: Settings { aloud: false } }
+    let out: Vec<Wish> = []
+    b.learn(.Reply { text: "Done." }, mut out)
+    b.learn(.Done, mut out)
+    assert said(out) == ""
+    assert b.headline() == "Done."
+}
+
+test "a late reply after stop is dropped" {
+    let b: Bar = Bar { phase: .Thinking, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.stop(mut out)
+    b.learn(.Reply { text: "Still going" }, mut out)
+    assert b.headline() == "Stopped."
+}
+
+test "typing works before the speech model has loaded" {
+    let b: Bar = Bar {}
+    let out: Vec<Wish> = []
+    b.take(.Type, mut out)
+    b.field.set("  what time is it ")
+    b.take(.Send, mut out)
+    assert asked(b)
+    assert b.question == "what time is it"
+    assert !b.typing
+    b.learn(.Ready, mut out)
+    assert asked(b)
+}
+
+test "Claude's output becomes news" {
+    let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi \"you\""}}}"#
+    let tool = r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"mcp__blood-drive__look"}}}"#
+    assert read_line(delta) is .Some(News.Reply { text }) && text == "Hi \"you\""
+    assert read_line(tool) is .Some(News.Doing { what }) && what == "Looking"
+    assert read_line(r#"{"type":"result","subtype":"success","is_error":false,"result":"x"}"#) is .Some(.Done)
+    assert read_line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#) is .Some(.Done)
+    assert read_line(r#"{"type":"result","subtype":"success","is_error":true,"result":"Log in"}"#) is .Some(.Trouble { .. })
+    assert read_line("not json") is .None
+}
+
+test "output is cut into whole lines" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_bytes(std.bytes.of_str("one\ntwo\nthr").view_of())
+    assert take_lines(mut b).len() == 2
+    b.push_bytes(std.bytes.of_str("ee\n").view_of())
+    let rest: Vec<str> = take_lines(mut b)
+    assert rest[0] == "three"
+}
+
+test "what a person says is escaped" {
+    assert user_line("say \"hi\"\n") == "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"say \\\"hi\\\"\\n\"}}\n"
+}

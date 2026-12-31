@@ -1,0 +1,100 @@
+/// Turns the mouse pointer red while Blood Drive uses the PC.
+namespace blood_drive
+
+/// Arrow, text, hand, and arrow with a busy ring.
+priv const POINTERS: [u32; 4] = [32512, 32513, 32649, 32650]
+
+/// Recolors BGRA pixels: light parts become the logo's red and dark edges stay dark.
+pub fn redden(mut pixels: Vec<u8>) {
+    let i: u64 = 0
+    while i + 3 < pixels.len() {
+        let light: u32 = (pixels[i].to_u32() + pixels[i + 1].to_u32() * 2 + pixels[i + 2].to_u32()) / 4
+        pixels[i] = (light * 0x35 / 255).to_u8()
+        pixels[i + 1] = (light * 0x1B / 255).to_u8()
+        pixels[i + 2] = (light * 0xE0 / 255).to_u8()
+        i += 4
+    }
+}
+
+/// Colors a pointer that has only two masks: `keep` above, `flip` below, as BGRA with black or white pixels.
+pub fn redden_masks(masks: Vec<u8>) -> Vec<u8> {
+    let half: u64 = masks.len() / 2
+    let out: Vec<u8> = Vec.filled(half, 0)
+    let i: u64 = 0
+    while i + 3 < half {
+        let keep: bool = masks[i] > 127
+        let flip: bool = masks[half + i] > 127
+        if flip {
+            out[i] = 0x35
+            out[i + 1] = 0x1B
+            out[i + 2] = 0xE0
+        }
+        if flip || !keep { out[i + 3] = 255 }
+        i += 4
+    }
+    out
+}
+
+priv fn read32(b: Vec<u8>, at: u64) -> i32 { (b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16)).to_i32() }
+priv fn read64(b: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8 { v = v | (b[at + i].to_u64() << (i * 8).to_u32()) }
+    v
+}
+priv fn write64(mut b: Vec<u8>, at: u64, v: u64) {
+    for i in 0..8 { b[at + i] = ((v >> (i * 8).to_u32()) & 0xFF).to_u8() }
+}
+
+priv fn pixels_of(bitmap: u64, w: i32, h: i32) -> Vec<u8> needs { Win } {
+    let bits: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 0)
+    let info = BitmapInfo { size: 40, width: w, height: -h, planes: 1, bits: 32, compression: 0, image_bytes: 0, x_per_meter: 0, y_per_meter: 0, used: 0, important: 0, colors: 0 }
+    let dc: u64 = Win.get_dc(0)
+    let _ = Win.get_dib_bits(dc, bitmap, 0, h.to_u32(), mut bits, mut info, 0)
+    let _ = Win.release_dc(0, dc)
+    bits
+}
+
+priv fn red_pointer(id: u32) -> u64 needs { Win } {
+    let info: Vec<u8> = Vec.filled(32, 0)
+    let pointer: u64 = Win.load_cursor(0, id.to_u64())
+    if pointer == 0 || Win.icon_info(pointer, mut info) == 0 { return 0 }
+    let mask: u64 = read64(info, 16)
+    let color: u64 = read64(info, 24)
+    let shape: Vec<u8> = Vec.filled(32, 0)
+    let _ = Win.object_info(if color != 0 { color } else { mask }, 32, mut shape)
+    let w: i32 = read32(shape, 4)
+    let h: i32 = if color != 0 { read32(shape, 8) } else { read32(shape, 8) / 2 }
+    let made: u64 = 0
+    if w > 0 && h > 0 && w <= 512 && h <= 512 {
+        let pixels: Vec<u8> = if color != 0 { pixels_of(color, w, h) } else { redden_masks(pixels_of(mask, w, h * 2)) }
+        if color != 0 { redden(mut pixels) }
+        let empty: Vec<u8> = Vec.filled(((w + 15) / 16 * 2 * h).to_u64(), 0)
+        let red: u64 = Win.new_bitmap(w, h, 1, 32, pixels)
+        let plain: u64 = Win.new_bitmap(w, h, 1, 1, empty)
+        write64(mut info, 16, plain)
+        write64(mut info, 24, red)
+        made = Win.new_icon(info)
+        let _ = Win.delete_object(red)
+        let _ = Win.delete_object(plain)
+    }
+    if mask != 0 { let _ = Win.delete_object(mask) }
+    if color != 0 { let _ = Win.delete_object(color) }
+    made
+}
+
+pub fn paint_pointer() needs { Win } {
+    for id in POINTERS {
+        let red: u64 = red_pointer(id)
+        if red != 0 { let _ = Win.set_system_cursor(red, id) }
+    }
+}
+
+/// Puts back the person's own pointers.
+pub fn restore_pointer() needs { Win } { let _ = Win.system_setting(0x57, 0, 0, 0) }
+
+/// When someone last used the mouse or keyboard. Blood Drive's own input counts too.
+pub fn last_touch() -> u32 needs { Win } {
+    let info = LastInput { size: 8, tick: 0 }
+    let _ = Win.last_input(mut info)
+    info.tick
+}

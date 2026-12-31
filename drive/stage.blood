@@ -1,0 +1,372 @@
+namespace blood_drive
+
+@derive(Copy, Eq, Show)
+pub enum Shape { Circle, Box, Arrow, Note }
+
+/// Something Claude drew on the desktop, in desktop pixels.
+pub struct Mark {
+    pub shape: Shape
+    pub area: Rect
+    pub label: str
+}
+
+pub struct Question {
+    pub what: str
+    pub app: str
+    pub why: str
+}
+
+/// Sent by the thread that serves Claude to the thread that draws.
+pub enum Cue {
+    /// The monitor that Claude is working on.
+    Screen { area: Rect }
+    Working { on: bool }
+    Pointer { at: Point }
+    Click
+    Marks { marks: Vec<Mark>, seconds: u64 }
+    Ask { question: Question }
+    Quit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Answer {
+    Allowed
+    Declined
+    TimedOut
+    /// The card could not be shown.
+    NoCard
+}
+
+pub struct Lines {
+    pub show: std.sync.Channel<Cue>
+    pub answers: std.sync.Channel<Answer>
+}
+
+pub fn Lines.tell(l: Lines, move s: Cue) { let _ = l.show.try_send(move s) }
+
+/// Everything the overlay draws.
+pub struct Stage {
+    /// Whether screen captures, including Claude's own, leave the overlay out.
+    pub private: bool = true
+    pub now: u64 = 0
+    pub screen: Rect = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    pub scale: f32 = 1.0
+    pub working: bool = false
+    /// When the last step ended.
+    pub drove: u64 = 0
+    /// Whether the person used the mouse or keyboard since then.
+    pub touched: bool = false
+    pub from: Point = Point { x: 0, y: 0 }
+    pub at: Point = Point { x: 0, y: 0 }
+    pub moved: u64 = 0
+    pub clicked: u64 = 0
+    pub marks: Vec<Mark> = []
+    pub marked: u64 = 0
+    pub marks_end: u64 = 0
+    pub question: Option<Question> = .None
+    pub asked: u64 = 0
+    pub answer: Option<Answer> = .None
+    pub quit: bool = false
+}
+
+pub const APPROVAL_MS: u64 = 60_000
+/// The card ignores clicks at first, so a click already on its way cannot approve.
+pub const ARMING_MS: u64 = 600
+/// The pointer stays red this long between steps, while the assistant decides what to do next.
+pub const BETWEEN_STEPS_MS: u64 = 4_000
+priv const GLIDE_MS: u64 = 140
+priv const RIPPLE_MS: u64 = 420
+priv const DRAW_MS: u64 = 380
+priv const STAGGER_MS: u64 = 220
+
+pub fn Stage.take(mut s: Stage, move m: Cue) {
+    match move m {
+        .Screen { area } => s.screen = area,
+        .Working { on } => {
+            s.working = on
+            s.touched = false
+            if !on { s.drove = s.now }
+            if on { s.marks.clear() }
+        }
+        .Pointer { at } => {
+            s.from = s.pointer()
+            s.at = at
+            s.moved = s.now
+        }
+        .Click => s.clicked = s.now,
+        .Marks { marks, seconds } => {
+            s.marks = move marks
+            s.marked = s.now
+            s.marks_end = s.now + seconds * 1000
+        }
+        .Ask { question } => {
+            s.question = .Some(move question)
+            s.asked = s.now
+            s.answer = .None
+        }
+        .Quit => s.quit = true,
+    }
+}
+
+pub fn Stage.tick(mut s: Stage, now: u64) {
+    s.now = now
+    if !s.marks.is_empty() && now >= s.marks_end { s.marks.clear() }
+    if s.question is .Some(_) && s.answer is .None && now >= s.asked + APPROVAL_MS { s.answer = .Some(.TimedOut) }
+}
+
+pub fn Stage.decide(mut s: Stage, answer: Answer) {
+    if s.question is .None || !(s.answer is .None) { return }
+    if answer is .Allowed && !s.armed() { return }
+    s.answer = .Some(answer)
+}
+
+pub fn Stage.armed(s: Stage) -> bool { s.now >= s.asked + ARMING_MS }
+
+/// Hands over a finished answer and takes the card down.
+pub fn Stage.settle(mut s: Stage) -> Option<Answer> {
+    let done: Option<Answer> = s.answer
+    if done is .Some(_) {
+        s.question = .None
+        s.answer = .None
+    }
+    done
+}
+
+/// Whether the pointer should be red. It is not while the person answers the card.
+pub fn Stage.driving(s: Stage) -> bool {
+    s.question is .None && (s.working || (s.drove != 0 && !s.touched && s.now < s.drove + BETWEEN_STEPS_MS))
+}
+
+pub fn Stage.glass_on(s: Stage) -> bool { s.working || !s.marks.is_empty() }
+pub fn Stage.quiet(s: Stage) -> bool { !s.glass_on() && s.question is .None }
+
+pub fn Stage.pointer(s: Stage) -> Point {
+    let t: f32 = blood_paint.ease_out(blood_paint.progress(s.now, s.moved, GLIDE_MS))
+    let x: f32 = s.from.x.to_f32() + (s.at.x - s.from.x).to_f32() * t
+    let y: f32 = s.from.y.to_f32() + (s.at.y - s.from.y).to_f32() * t
+    Point { x: x.to_i32(), y: y.to_i32() }
+}
+
+@derive(Copy, Eq)
+pub enum Msg { Tick, Allow, Decline }
+
+@derive(Copy, Eq, Show)
+pub enum Pane { Glass, Card }
+
+pub fn stage_windows(s: Stage, mut sh: ui.app.Shell<Pane, Msg>) {
+    if s.screen.is_empty() { return }
+    let w: f32 = s.screen.width().to_f32() / s.scale
+    let h: f32 = s.screen.height().to_f32() / s.scale
+    let x: f32 = s.screen.left.to_f32()
+    let y: f32 = s.screen.top.to_f32()
+    sh.window_with(.Glass, "Blood Drive drawing", ui.app.WindowSpec {
+        kind: .OverlayHud { size: ui.Size { w, h }, origin: .Some(ui.app.Point.new(x, y)), ignores_mouse: true, visible: s.glass_on() },
+        screen_share_private: s.private,
+    })
+    sh.window_with(.Card, "Blood Drive approval", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w: CARD_W, h: CARD_H },
+            origin: .Some(ui.app.Point.new(x + (w - CARD_W) / 2.0, y + CARD_DROP)),
+            focus: .NoKey,
+            visible: s.question is .Some(_),
+        },
+        screen_share_private: s.private,
+    })
+    if !s.quiet() { sh.every("tick", std.time.millis(16), .Tick) }
+}
+
+priv const CARD_W: f32 = 460.0
+priv const CARD_H: f32 = 200.0
+/// The card sits under the drop and its short messages.
+priv const CARD_DROP: f32 = 136.0
+
+pub fn stage_update(mut s: Stage, msg: Msg) {
+    match msg {
+        .Tick => (),
+        .Allow => s.decide(.Allowed),
+        .Decline => s.decide(.Declined),
+    }
+}
+
+pub fn stage_draw(p: Pane, s: Stage, mut v: ui.View<Msg>) {
+    match p {
+        .Glass => draw_glass(s, mut v),
+        .Card => if s.question is .Some(q) { draw_card(s, q, mut v) },
+    }
+}
+
+priv fn Stage.local(s: Stage, p: Point) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((p.x - s.screen.left).to_f32() / s.scale, (p.y - s.screen.top).to_f32() / s.scale)
+}
+
+priv fn draw_glass(s: Stage, mut v: ui.View<Msg>) {
+    let size = ui.Size { w: s.screen.width().to_f32() / s.scale, h: s.screen.height().to_f32() / s.scale }
+    v.stack("glass", ui.Box.fill()) { mut v =>
+        v.canvas("ink", size) { mut c, _t =>
+            for i in 0..s.marks.len() {
+                let start: u64 = s.marked + i * STAGGER_MS
+                draw_mark(s, s.marks[i], blood_paint.ease_out(blood_paint.progress(s.now, start, DRAW_MS)), mut c)
+            }
+            if s.working { draw_pointer(s, mut c) }
+        }
+        for i in 0..s.marks.len() { draw_label(s, i, size, mut v) }
+    }
+}
+
+priv fn draw_pointer(s: Stage, mut c: ui.canvas.Ctx) {
+    let at: ui.canvas.Pt = s.local(s.pointer())
+    c.arc(at, 20.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 3.5, ink: blood_paint.crimson() })
+    let t: f32 = blood_paint.progress(s.now, s.clicked, RIPPLE_MS)
+    if s.clicked > 0 && t < 1.0 {
+        let ink: ui.Color = blood_paint.crimson().with_alpha(1.0 - t)
+        c.arc(at, 20.0 + 26.0 * blood_paint.ease_out(t), 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 4.0, ink })
+    }
+}
+
+priv fn draw_mark(s: Stage, m: Mark, t: f32, mut c: ui.canvas.Ctx) {
+    if t <= 0.0 { return }
+    let a: ui.canvas.Pt = s.local(Point { x: m.area.left, y: m.area.top })
+    let b: ui.canvas.Pt = s.local(Point { x: m.area.right, y: m.area.bottom })
+    match m.shape {
+        .Circle => {
+            let r: f32 = ui.canvas.Pt.dist(a, b) / 2.0 + 8.0
+            c.arc(ui.canvas.Pt.mid(a, b), r, -1.9, -1.9 + std.f32.TAU * t, blood_paint.marker())
+        }
+        .Box => {
+            let corners: [ui.canvas.Pt; 5] = [
+                ui.canvas.Pt.new(a.x - 5.0, a.y - 5.0), ui.canvas.Pt.new(b.x + 5.0, a.y - 5.0),
+                ui.canvas.Pt.new(b.x + 5.0, b.y + 5.0), ui.canvas.Pt.new(a.x - 5.0, b.y + 5.0),
+                ui.canvas.Pt.new(a.x - 5.0, a.y - 5.0),
+            ]
+            for i in 0..4 {
+                let part: f32 = t * 4.0 - i.to_f32()
+                if part <= 0.0 { break }
+                let k: f32 = if part > 1.0 { 1.0 } else { part }
+                let p: ui.canvas.Pt = corners[i]
+                let q: ui.canvas.Pt = corners[i + 1]
+                c.line(p, ui.canvas.Pt.new(p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k), blood_paint.marker())
+            }
+        }
+        .Arrow => {
+            let tip = ui.canvas.Pt.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+            let angle: f32 = std.f32.atan2(b.y - a.y, b.x - a.x)
+            c.line(a, tip, blood_paint.marker())
+            for side in [2.55f32, -2.55f32] {
+                c.line(tip, ui.canvas.Pt.new(tip.x + 20.0 * std.f32.cos(angle + side), tip.y + 20.0 * std.f32.sin(angle + side)), blood_paint.marker())
+            }
+        }
+        .Note => (),
+    }
+}
+
+priv fn draw_label(s: Stage, i: u64, size: ui.Size, mut v: ui.View<Msg>) {
+    let m: Mark = s.marks[i].clone()
+    if m.label.is_empty() || s.now < s.marked + i * STAGGER_MS { return }
+    let text: str = if s.marks.len() > 1 { "${i + 1}  ${m.label}" } else { m.label.clone() }
+    let a: ui.canvas.Pt = s.local(Point { x: m.area.left, y: m.area.top })
+    let b: ui.canvas.Pt = s.local(Point { x: m.area.right, y: m.area.bottom })
+    let start_at_tail: bool = m.shape is .Arrow || m.shape is .Note
+    let grow: f32 = if m.shape is .Circle { (ui.canvas.Pt.dist(a, b) - (b.y - a.y)) / 2.0 + 20.0 } else { 16.0 }
+    let x: f32 = clamp(if start_at_tail { a.x } else { (a.x + b.x) / 2.0 - 90.0 }, 8.0, size.w - 330.0)
+    let below: f32 = if start_at_tail { a.y + 12.0 } else { b.y + grow }
+    let y: f32 = if below > size.h - 70.0 { a.y - grow - 36.0 } else { below }
+    v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let plate = v.style(ui.Style { bg: .Some(blood_paint.ground()), radius: 9.0, border_w: 1.0, border: .Some(blood_paint.rim()), pad: ui.Insets.xy(12.0, 7.0), fade_enter: true, shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: 0.35 })
+        v.row("plate", ui.Box { style: plate, w: .Hug, max_w: 320.0 }) { mut v =>
+            v.text("words", text, v.style(blood_paint.text(blood_paint.bright(), 14.5, blood_paint.MEDIUM)))
+        }
+    }
+}
+
+priv fn clamp(x: f32, low: f32, high: f32) -> f32 {
+    if x < low { low } else if x > high { high } else { x }
+}
+
+priv fn draw_card(s: Stage, q: Question, mut v: ui.View<Msg>) {
+    let body = v.style(ui.Style {
+        bg: .Some(blood_paint.ground()), radius: blood_paint.WINDOW_RADIUS, pad: ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 18.0 },
+        border_w: 1.0, border: .Some(blood_paint.rim()),
+    })
+    v.col("card", ui.Box { style: body, w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Decline)
+        v.row("from", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            blood_paint.logo(mut v, "logo", 24.0, 0.0)
+            v.text("app", q.app, v.style(blood_paint.text(blood_paint.quiet(), 13.0, blood_paint.MEDIUM)))
+        }
+        v.text_box("what", shorten(q.what, 110), .Fill, .Hug, v.style(ui.Style { color: .Some(blood_paint.bright()), font: ui.Font { size_pt: 18.0, face: blood_paint.SEMIBOLD, line_height: 24.0 } }))
+        v.text("why", shorten(q.why, 90), v.style(blood_paint.text(blood_paint.quiet(), 13.0, blood_paint.REGULAR)))
+        v.spacer("push", .Fill, .Fill)
+        v.row("choice", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let left: f32 = 1.0 - blood_paint.progress(s.now, s.asked, APPROVAL_MS)
+            v.canvas("time", ui.Size { w: 140.0, h: 4.0 }) { mut c, _t =>
+                c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(138.0, 2.0), ui.canvas.StrokeStyle { width: 3.0, ink: blood_paint.lifted(), caps: ui.CAP_ROUND })
+                c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(2.0 + 136.0 * left, 2.0), ui.canvas.StrokeStyle { width: 3.0, ink: blood_paint.amber(), caps: ui.CAP_ROUND })
+            }
+            v.decorative()
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            let no = v.style(ui.Style {
+                color: .Some(blood_paint.bright()), font: ui.Font.aligned(14.0, blood_paint.MEDIUM, .Center), radius: 6.0,
+                bg: .Some(blood_paint.lifted()), hover_bg: .Some(blood_paint.rim()),
+            })
+            v.button_box("no", "Don't allow", .Fixed { pt: 112.0 }, .Fixed { pt: 38.0 }, no, .Decline)
+            let yes = v.style(ui.Style {
+                color: .Some(blood_paint.ground()), font: ui.Font.aligned(14.0, blood_paint.SEMIBOLD, .Center), radius: 6.0,
+                bg: .Some(blood_paint.bright()), hover_bg: .Some(blood_paint.white()),
+                opacity: if s.armed() { 1.0 } else { 0.45 },
+            })
+            v.button_box("yes", "Allow once", .Fixed { pt: 112.0 }, .Fixed { pt: 38.0 }, yes, .Allow)
+        }
+    }
+}
+
+pub fn shorten(text: str, max: u64) -> str {
+    let flat: str = text.replace("\r", " ").replace("\n", " ")
+    let out: str = ""
+    let n: u64 = 0
+    for c in std.text.chars(flat) {
+        if n >= max { return "$out…" }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// Draws until the serving thread says to quit.
+pub fn run_stage(l: Lines, private: bool, assets: str) needs { Win, ui.WindowHost } {
+    let r = ui.app.Runner.open<Pane, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let files: [str; 4] = blood_paint.font_files()
+    for i in 0..4 { r.font(blood_paint.REGULAR + i.to_u8(), "$assets\\${files[i]}", 0) }
+    let s = Stage { private }
+    let red: bool = false
+    restore_pointer()
+    defer restore_pointer()
+    loop {
+        s.tick(Win.tick())
+        if s.drove != 0 && !s.working && last_touch().to_u64() > (s.drove & 0xFFFF_FFFF) + 60 { s.touched = true }
+        if s.driving() != red {
+            red = !red
+            if red { paint_pointer() } else { restore_pointer() }
+        }
+        if s.quiet() {
+            match l.show.recv_timeout(if red { 40_000_000 } else { 400_000_000 }) {
+                .Ok(m) => {
+                    s.tick(Win.tick())
+                    s.take(move m)
+                }
+                .Err(_) => (),
+            }
+        }
+        while l.show.try_recv() is .Ok(m) { s.take(move m) }
+        if s.quit { return }
+        s.scale = scale_of(s.screen)
+        r.set_idle_wait_ms(1)
+        r.invalidate_all()
+        let open: bool = r.next(mut s, stage_windows, stage_draw, |mut s, move m, mut _c| stage_update(mut s, m))
+        if !open { return }
+        if s.question is .Some(_) && r.has_open_error(.Card) { s.answer = .Some(.NoCard) }
+        if s.question is .Some(_) && Win.key_state(0x1B) < 0 { s.decide(.Declined) }
+        if s.settle() is .Some(answer) { let _ = l.answers.try_send(answer) }
+    }
+}

@@ -1,0 +1,198 @@
+/// The icon beside the clock, and starting with Windows.
+namespace blood_talk
+
+pub enum TrayAct { Toggle, Type { from: u64 }, Show, Settings, Quit }
+
+@derive(Copy)
+@repr(C)
+pub struct Spot {
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Note {
+    pub window: u64
+    pub message: u32
+    pub w: u64
+    pub l: i64
+    pub time: u32
+    pub x: i32
+    pub y: i32
+    pub extra: u32
+}
+
+
+pub shareable extern service Tray {
+    fn create(style: u32, @ptr class: [u16], @ptr title: [u16], look: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, program: u64, extra: u64) -> u64 = "CreateWindowExW"
+    fn destroy(window: u64) -> i32 = "DestroyWindow"
+    fn hook(window: u64, index: i32, handler: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>) -> u64 = "SetWindowLongPtrW"
+    fn usual(window: u64, message: u32, w: u64, l: i64) -> i64 = "DefWindowProcW"
+    fn post(window: u64, message: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+    fn wait(mut note: Note, window: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    fn dispatch(note: Note) -> i64 = "DispatchMessageW"
+    fn named_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn program(name: u64) -> u64 = "GetModuleHandleW"
+    fn load_icon(program: u64, id: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW"
+    fn drop_icon(icon: u64) -> i32 = "DestroyIcon"
+    fn metric(index: i32) -> i32 = "GetSystemMetrics"
+    fn notify(action: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW"
+    fn new_menu() -> u64 = "CreatePopupMenu"
+    fn add_item(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW"
+    fn drop_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn choose(menu: u64, flags: u32, x: i32, y: i32, zero: i32, window: u64, area: u64) -> i32 = "TrackPopupMenu"
+    fn pointer(mut at: Spot) -> i32 = "GetCursorPos"
+    fn in_front() -> u64 = "GetForegroundWindow"
+    fn front(window: u64) -> i32 = "SetForegroundWindow"
+    fn open(window: u64, @ptr verb: [u16], @ptr target: [u16], @ptr args: [u16], folder: u64, how: i32) -> u64 = "ShellExecuteW"
+    fn find(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    @c_symbol("blood_drive_tray_message")
+    fn handler() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+}
+
+pub const TRAY_TITLE: str = "Blood Drive tray"
+priv const FROM_ICON: u32 = 0x8001
+priv const CLICKED: u32 = 0x8002
+pub const SHOW_BAR: u32 = 0x8003
+priv const LEAVE: u32 = 0x8004
+priv const NAMED: u32 = 0x8005
+pub const SHOW_MENU: u32 = 0x8006
+
+/// Windows calls this directly. It only passes messages on to the queue that `run_tray` reads.
+@c_fn("blood_drive_tray_message")
+pub fn tray_message(window: u64, message: u32, w: u64, l: i64) -> i64 needs { Tray } {
+    if message == FROM_ICON {
+        let _ = Tray.post(window, CLICKED, w, l)
+        return 0
+    }
+    if message >= 0xC000 { let _ = Tray.post(window, NAMED, message.to_u64(), 0) }
+    Tray.usual(window, message, w, l)
+}
+
+priv fn put(mut to: Vec<u8>, at: u64, value: u64, bytes: u64) {
+    for i in 0..bytes { to[at + i] = ((value >> (i * 8).to_u32()) & 0xFF).to_u8() }
+}
+
+/// Windows' NOTIFYICONDATAW for one icon with a message, a picture and a name.
+pub fn icon_data(window: u64, icon: u64, name: str) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(976, 0)
+    put(mut d, 0, 976, 4)
+    put(mut d, 8, window, 8)
+    put(mut d, 16, 1, 4)
+    put(mut d, 20, 7, 4)
+    put(mut d, 24, FROM_ICON.to_u64(), 4)
+    put(mut d, 32, icon, 8)
+    let units: Vec<u16> = std.sys.utf8_to_utf16_nul(name)
+    for i in 0..std.num.min(units.len(), 127) { put(mut d, 40 + i * 2, units[i].to_u64(), 2) }
+    d
+}
+
+priv fn ask_menu(window: u64) -> Option<TrayAct> needs { Tray } {
+    let menu: u64 = Tray.new_menu()
+    if menu == 0 { return .None }
+    defer { let _ = Tray.drop_menu(menu) }
+    let _ = Tray.add_item(menu, 0, 4, std.sys.utf8_to_utf16_nul("Type a request"))
+    let _ = Tray.add_item(menu, 0, 1, std.sys.utf8_to_utf16_nul("Show or hide"))
+    let _ = Tray.add_item(menu, 0, 2, std.sys.utf8_to_utf16_nul("Settings"))
+    let _ = Tray.add_item(menu, 0x800, 0, std.sys.utf8_to_utf16_nul(""))
+    let _ = Tray.add_item(menu, 0, 3, std.sys.utf8_to_utf16_nul("Quit Blood Drive"))
+    let at = Spot { x: 0, y: 0 }
+    let _ = Tray.pointer(mut at)
+    // Without this, the menu stays open when the person clicks somewhere else.
+    let before: u64 = Tray.in_front()
+    let _ = Tray.front(window)
+    let chosen: i32 = Tray.choose(menu, 0x182, at.x, at.y, 0, window, 0)
+    // Typing and settings need the front, and only the front window can hand it over.
+    if before != 0 && chosen != 2 && chosen != 4 { let _ = Tray.front(before) }
+    match chosen {
+        1 => .Some(.Toggle),
+        2 => .Some(.Settings),
+        3 => .Some(.Quit),
+        4 => .Some(.Type { from: before }),
+        _ => .None,
+    }
+}
+
+/// Keeps the icon in the tray until `close_tray`.
+pub fn run_tray(news: std.sync.Channel<News>) needs { Tray } {
+    let window: u64 = Tray.create(0, std.sys.utf8_to_utf16_nul("STATIC"), std.sys.utf8_to_utf16_nul(TRAY_TITLE), 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    if window == 0 {
+        let _ = news.try_send(.TrayReady { on: false })
+        return
+    }
+    let _ = Tray.hook(window, -4, Tray.handler())
+    let restarted: u32 = Tray.named_message(std.sys.utf8_to_utf16_nul("TaskbarCreated"))
+    let icon: u64 = Tray.load_icon(Tray.program(0), 1, 1, Tray.metric(49), Tray.metric(50), 0)
+    let data: Vec<u8> = icon_data(window, icon, "Blood Drive")
+    let _ = news.try_send(.TrayReady { on: Tray.notify(0, data) != 0 })
+    let note = Note { window: 0, message: 0, w: 0, l: 0, time: 0, x: 0, y: 0, extra: 0 }
+    while Tray.wait(mut note, 0, 0, 0) > 0 {
+        let act: Option<TrayAct> = .None
+        match note.message {
+            CLICKED => match note.l {
+                0x202 => act = .Some(.Toggle),
+                0x205 => act = ask_menu(window),
+                _ => (),
+            },
+            SHOW_MENU => act = ask_menu(window),
+            SHOW_BAR => act = .Some(.Show),
+            NAMED => if note.w == restarted.to_u64() { let _ = news.try_send(.TrayReady { on: Tray.notify(0, data) != 0 }) },
+            LEAVE => break,
+            _ => { let _ = Tray.dispatch(note) }
+        }
+        if move act is .Some(a) { let _ = news.try_send(.Tray { act: a }) }
+    }
+    let _ = Tray.notify(2, data)
+    if icon != 0 { let _ = Tray.drop_icon(icon) }
+    let _ = Tray.destroy(window)
+}
+
+/// Sends a message to the running tray icon, and says whether there is one.
+pub fn tell_tray(message: u32) -> bool needs { Tray } {
+    let window: u64 = Tray.find(0, std.sys.utf8_to_utf16_nul(TRAY_TITLE))
+    window != 0 && Tray.post(window, message, 0, 0) != 0
+}
+
+/// Opens a web page, or starts a program.
+pub fn open_target(target: str, args: str) needs { Tray } { let _ = Tray.open(0, wide("open"), wide(target), wide(args), 0, 1) }
+
+pub fn close_tray() -> bool needs { Tray } { tell_tray(LEAVE) }
+
+pub shareable extern service Registry {
+    fn set(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW"
+    fn remove(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    fn get(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u16], mut bytes: u32) -> i32 = "RegGetValueW"
+}
+
+priv const THIS_USER: u64 = 0x8000_0001
+priv const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+/// Task Manager keeps its own on and off switch here.
+priv const RUN_SWITCH: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
+priv const RUN_NAME: str = "Blood Drive"
+
+priv fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text) }
+
+pub fn startup_command(program: str) -> str { "\"$program\" --in-tray" }
+
+/// Whether Windows starts this program at sign-in.
+pub fn starts_with_windows(program: str) -> bool needs { Registry } {
+    let data: Vec<u16> = Vec.filled(1024, 0)
+    let bytes: u32 = 2048
+    if Registry.get(THIS_USER, wide(RUN), wide(RUN_NAME), 2, 0, mut data, mut bytes) != 0 { return false }
+    let end: u64 = 0
+    while end < data.len() && data[end] != 0 { end += 1 }
+    if std.utf16.utf16_to_utf8_lossy(data.view_of()[0..end]) != startup_command(program) { return false }
+    let state: Vec<u16> = Vec.filled(16, 0)
+    let size: u32 = 32
+    // An odd first byte means that Task Manager turned it off.
+    Registry.get(THIS_USER, wide(RUN_SWITCH), wide(RUN_NAME), 8, 0, mut state, mut size) != 0 || state[0] & 1 == 0
+}
+
+pub fn start_with_windows(program: str, on: bool) needs { Registry } {
+    let _ = Registry.remove(THIS_USER, wide(RUN_SWITCH), wide(RUN_NAME))
+    if on {
+        let command: Vec<u16> = wide(startup_command(program))
+        let _ = Registry.set(THIS_USER, wide(RUN), wide(RUN_NAME), 1, command, (command.len() * 2).to_u32())
+    } else { let _ = Registry.remove(THIS_USER, wide(RUN), wide(RUN_NAME)) }
+}

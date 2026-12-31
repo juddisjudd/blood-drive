@@ -1,0 +1,189 @@
+namespace blood_drive
+
+/// COM methods, called through each object's own table.
+pub shareable extern service Com {
+    @indirect fn release(fp: u64, this: u64) -> u32
+    @indirect fn get_u64(fp: u64, this: u64, mut out: u64) -> i32
+    @indirect fn get_i32(fp: u64, this: u64, mut out: i32) -> i32
+    @indirect fn get_rect(fp: u64, this: u64, mut out: Rect) -> i32
+    @indirect fn put_i32(fp: u64, this: u64, value: i32) -> i32
+    @indirect fn item(fp: u64, this: u64, index: i32, mut out: u64) -> i32
+    @indirect fn cached_from(fp: u64, this: u64, cache: u64, mut out: u64) -> i32
+    @indirect fn cached_from_value(fp: u64, this: u64, value: u64, cache: u64, mut out: u64) -> i32
+    @indirect fn find_all(fp: u64, this: u64, scope: i32, condition: u64, cache: u64, mut out: u64) -> i32
+}
+
+/// UI Automation. Every field is zero when Windows could not start it.
+@derive(Copy)
+pub struct Reader {
+    pub root: u64
+    pub cache: u64
+    pub condition: u64
+}
+
+pub struct Control {
+    pub label: str
+    pub kind: i32
+    pub area: Rect
+    pub enabled: bool
+    pub password: bool
+}
+
+// Method positions, read from UIAutomationClient.h in the Windows 11 SDK.
+priv const RELEASE: u64 = 2
+priv const ROOT_FROM_HANDLE: u64 = 10
+priv const ROOT_FROM_POINT: u64 = 11
+priv const ROOT_FOCUSED: u64 = 12
+priv const ROOT_CONTROL_VIEW: u64 = 18
+priv const ROOT_NEW_CACHE: u64 = 20
+priv const CACHE_ADD_PROPERTY: u64 = 3
+priv const ELEMENT_FIND_ALL: u64 = 8
+priv const ELEMENT_KIND: u64 = 53
+priv const ELEMENT_NAME: u64 = 55
+priv const ELEMENT_ENABLED: u64 = 60
+priv const ELEMENT_PASSWORD: u64 = 67
+priv const ELEMENT_OFFSCREEN: u64 = 70
+priv const ELEMENT_AREA: u64 = 75
+priv const ARRAY_LENGTH: u64 = 3
+priv const ARRAY_ITEM: u64 = 4
+
+priv const CLASS_AUTOMATION: [u8; 16] = [
+    0xA4, 0xDB, 0x48, 0xFF, 0xEF, 0x60, 0x01, 0x42, 0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E,
+]
+priv const INTERFACE_AUTOMATION: [u8; 16] = [
+    0x7D, 0xE5, 0xCB, 0x30, 0xD0, 0xD9, 0x2A, 0x45, 0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE,
+]
+priv const CACHED_PROPERTIES: [i32; 6] = [30001, 30003, 30005, 30010, 30019, 30022]
+
+priv const MAX_NAME_UNITS: u64 = 300
+pub const MAX_CONTROLS: u64 = 200
+
+priv fn method(object: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let table: u64 = std.ffi.Ptr.from_raw<u64>(object).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(index)
+}
+
+priv fn drop_object(object: u64) needs { Com, std.Unsafe } {
+    if object != 0 { let _ = Com.release(method(object, RELEASE), object) }
+}
+
+pub fn Reader.start() -> Reader needs { Win, Com, std.Unsafe } {
+    let none = Reader { root: 0, cache: 0, condition: 0 }
+    let _ = Win.com_start(0, 0)
+    let root: u64 = 0
+    if Win.com_create(CLASS_AUTOMATION, 0, 1, INTERFACE_AUTOMATION, mut root) != 0 || root == 0 { return none }
+    let cache: u64 = 0
+    let condition: u64 = 0
+    let _ = Com.get_u64(method(root, ROOT_NEW_CACHE), root, mut cache)
+    let _ = Com.get_u64(method(root, ROOT_CONTROL_VIEW), root, mut condition)
+    if cache == 0 || condition == 0 { return none }
+    for property in CACHED_PROPERTIES {
+        let _ = Com.put_i32(method(cache, CACHE_ADD_PROPERTY), cache, property)
+    }
+    Reader { root, cache, condition }
+}
+
+priv fn number(element: u64, index: u64) -> i32 needs { Com, std.Unsafe } {
+    let value: i32 = 0
+    let _ = Com.get_i32(method(element, index), element, mut value)
+    value
+}
+
+priv fn name_of(element: u64) -> str needs { Win, Com, std.Unsafe } {
+    let text: u64 = 0
+    let _ = Com.get_u64(method(element, ELEMENT_NAME), element, mut text)
+    if text == 0 { return "" }
+    defer { Win.bstr_free(text) }
+    let len: u64 = std.num.min(Win.bstr_len(text).to_u64(), MAX_NAME_UNITS)
+    if len == 0 { return "" }
+    let units: Vec<u16> = Vec.filled(len, 0)
+    let _ = Win.copy_from(mut units, RawPtr.of(text), std.ffi.CSize.from_u64(len * 2))
+    let line: str = std.utf16.utf16_to_utf8_lossy(units)
+    line.replace("\r", " ").replace("\n", " ").trim()
+}
+
+priv fn read_control(element: u64) -> Control needs { Win, Com, std.Unsafe } {
+    let area = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let _ = Com.get_rect(method(element, ELEMENT_AREA), element, mut area)
+    Control {
+        label: name_of(element),
+        kind: number(element, ELEMENT_KIND),
+        area,
+        enabled: number(element, ELEMENT_ENABLED) != 0,
+        password: number(element, ELEMENT_PASSWORD) != 0,
+    }
+}
+
+pub fn Reader.at(r: Reader, p: Point) -> Option<Control> needs { Win, Com, std.Unsafe } {
+    if r.root == 0 { return .None }
+    let x: u64 = (p.x.to_i64() & 0xFFFF_FFFF).to_u64()
+    let y: u64 = (p.y.to_i64() & 0xFFFF_FFFF).to_u64()
+    let element: u64 = 0
+    let _ = Com.cached_from_value(method(r.root, ROOT_FROM_POINT), r.root, x | (y << 32), r.cache, mut element)
+    if element == 0 { return .None }
+    defer { drop_object(element) }
+    .Some(read_control(element))
+}
+
+pub fn Reader.focused(r: Reader) -> Option<Control> needs { Win, Com, std.Unsafe } {
+    if r.root == 0 { return .None }
+    let element: u64 = 0
+    let _ = Com.cached_from(method(r.root, ROOT_FOCUSED), r.root, r.cache, mut element)
+    if element == 0 { return .None }
+    defer { drop_object(element) }
+    .Some(read_control(element))
+}
+
+/// Named or editable controls of `window` whose middle is inside `bounds`.
+pub fn Reader.controls(r: Reader, window: u64, bounds: Rect) -> Vec<Control> needs { Win, Com, std.Unsafe } {
+    let out: Vec<Control> = []
+    if r.root == 0 || window == 0 { return out }
+    let element: u64 = 0
+    let _ = Com.cached_from_value(method(r.root, ROOT_FROM_HANDLE), r.root, window, r.cache, mut element)
+    if element == 0 { return out }
+    defer { drop_object(element) }
+    let found: u64 = 0
+    let _ = Com.find_all(method(element, ELEMENT_FIND_ALL), element, 4, r.condition, r.cache, mut found)
+    if found == 0 { return out }
+    defer { drop_object(found) }
+    let count: i32 = number(found, ARRAY_LENGTH)
+    let i: i32 = 0
+    while i < count && out.len() < MAX_CONTROLS {
+        let child: u64 = 0
+        let _ = Com.item(method(found, ARRAY_ITEM), found, i, mut child)
+        i += 1
+        if child == 0 { continue }
+        if number(child, ELEMENT_OFFSCREEN) == 0 {
+            let c: Control = read_control(child)
+            let useful: bool = !c.label.is_empty() || c.kind == KIND_EDIT || c.kind == KIND_DOCUMENT
+            if useful && !c.area.is_empty() && bounds.contains(c.area.center()) { out.push(c) }
+        }
+        drop_object(child)
+    }
+    out
+}
+
+pub fn kind_name(kind: i32) -> str {
+    match kind {
+        50000 => "button",
+        50002 => "checkbox",
+        50003 => "combo box",
+        50004 => "text box",
+        50005 => "link",
+        50006 => "image",
+        50007 => "list item",
+        50008 => "list",
+        50009 | 50010 => "menu",
+        50011 => "menu item",
+        50013 => "radio button",
+        50015 => "slider",
+        50019 => "tab",
+        50020 => "text",
+        50024 => "tree item",
+        50029 => "row",
+        50030 => "document",
+        50031 => "split button",
+        50032 => "window",
+        _ => "control",
+    }
+}

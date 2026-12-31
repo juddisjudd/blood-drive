@@ -1,0 +1,55 @@
+/// The look shared by Blood Drive's overlay, its voice bar and its settings.
+namespace blood_paint
+
+pub fn ground() -> ui.Color { ui.Color.from_rgb(0x101012, 1.0) }
+pub fn raised() -> ui.Color { ui.Color.from_rgb(0x1A1A1D, 1.0) }
+pub fn lifted() -> ui.Color { ui.Color.from_rgb(0x2A2A2F, 1.0) }
+pub fn rim() -> ui.Color { ui.Color.from_rgb(0x303035, 1.0) }
+pub fn white() -> ui.Color { ui.Color.from_rgb(0xFFFFFF, 1.0) }
+pub fn bright() -> ui.Color { ui.Color.from_rgb(0xF3F3F5, 1.0) }
+pub fn quiet() -> ui.Color { ui.Color.from_rgb(0xA3A3AC, 1.0) }
+/// The logo's red. It means that Blood Drive is active.
+pub fn crimson() -> ui.Color { ui.Color.from_rgb(0xE01B35, 1.0) }
+pub fn amber() -> ui.Color { ui.Color.from_rgb(0xF0B95A, 1.0) }
+
+pub const REGULAR: u8 = ui.FACE_USER
+pub const MEDIUM: u8 = ui.FACE_USER + 1
+pub const SEMIBOLD: u8 = ui.FACE_USER + 2
+pub const MARKS: u8 = ui.FACE_USER + 3
+
+/// The font files in the assets folder, in the order of the faces above.
+pub fn font_files() -> [str; 4] { ["inter-regular.ttf", "inter-medium.ttf", "inter-semibold.ttf", "marks.ttf"] }
+
+/// Windows rounds these windows itself, by this much.
+pub const WINDOW_RADIUS: f32 = 8.0
+
+pub fn text(color: ui.Color, size: f32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(color), font: ui.Font { size_pt: size, face } }
+}
+
+/// The logo. `turn` steers the wheel, up to 60 degrees either way.
+pub fn logo<Msg>(mut v: ui.View<Msg>, key: str, size: f32, turn: f32) {
+    let side = ui.Sizing.Fixed { pt: size }
+    let step: u32 = std.f32.round((std.num.clamp(turn, -60.0, 60.0) + 60.0) / 2.0).to_u32()
+    let sign: str = ""
+    std.text.push_char(mut sign, std.text.Char(if size < 28.0 { 0xE001 } else { 0xE100 + step }))
+    v.text_box(key, sign, side, side, v.style(ui.Style { color: .Some(crimson()), font: ui.Font { size_pt: size, face: MARKS, line_height: size } }))
+    v.decorative()
+}
+
+pub fn ease_out(t: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let u: f32 = 1.0 - t
+    1.0 - u * u * u
+}
+
+/// How far a change that began at `since` and lasts `length` has come, from 0 to 1.
+pub fn progress(now: u64, since: u64, length: u64) -> f32 {
+    if now <= since { return 0.0 }
+    let t: f32 = (now - since).to_f32() / length.to_f32()
+    if t > 1.0 { 1.0 } else { t }
+}
+
+/// The pen for everything Blood Drive draws over other apps: the logo's red and nothing else.
+pub fn marker() -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: 4.5, ink: crimson(), caps: ui.CAP_ROUND } }

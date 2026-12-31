@@ -1,0 +1,240 @@
+namespace blood_drive
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Claude can look and never touches the mouse or keyboard.
+    Look
+    /// Risky steps wait for a person to approve them.
+    Guarded
+    /// Every step that sends input waits for approval.
+    Strict
+}
+
+pub fn Mode.parse(s: str) -> Option<Mode> {
+    match s {
+        "look" => .Some(.Look),
+        "guarded" => .Some(.Guarded),
+        "strict" => .Some(.Strict),
+        _ => .None,
+    }
+}
+
+pub fn Mode.name(m: Mode) -> str {
+    match m {
+        .Look => "look",
+        .Guarded => "guarded",
+        .Strict => "strict",
+    }
+}
+
+@derive(Eq, Show)
+pub enum Verdict {
+    Allow
+    Ask { why: str }
+    Refuse { why: str }
+}
+
+/// What is known about the control that would receive a click or the keyboard.
+@derive(Eq, Show)
+pub struct Target {
+    pub app: str
+    pub label: str = ""
+    /// The title of the window it belongs to.
+    pub title: str = ""
+    pub kind: i32 = 0
+    pub password: bool = false
+    /// False when Windows could not say what is there.
+    pub known: bool = true
+}
+
+pub const KIND_BUTTON: i32 = 50000
+pub const KIND_EDIT: i32 = 50004
+pub const KIND_DOCUMENT: i32 = 50030
+
+/// A longer name is content, such as a paragraph, instead of a button's label.
+priv const MAX_LABEL_BYTES: u64 = 80
+
+priv const PROTECTED_APPS: [str; 11] = [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    "protonpass.exe",
+    "nordpass.exe",
+    "enpass.exe",
+    "credentialuibroker.exe",
+    "consent.exe",
+]
+
+priv const CHAT_APPS: [str; 14] = [
+    "slack.exe", "discord.exe", "ms-teams.exe", "teams.exe", "whatsapp.exe", "whatsapp.root.exe", "telegram.exe",
+    "signal.exe", "messenger.exe", "outlook.exe", "olk.exe", "thunderbird.exe", "zoom.exe", "chatgpt.exe",
+]
+
+/// Browser window titles that belong to sites where Enter sends.
+priv const CHAT_SITES: [str; 12] = [
+    "gmail", "slack", "discord", "whatsapp", "messenger", "microsoft teams", "telegram", "linkedin", "outlook",
+    "google chat", "instagram", "/ x",
+]
+
+priv const BROWSERS: [str; 8] = [
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "arc.exe", "vivaldi.exe", "opera.exe", "zen.exe",
+]
+
+priv const TERMINAL_APPS: [str; 14] = [
+    "windowsterminal.exe",
+    "openconsole.exe",
+    "conhost.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wezterm-gui.exe",
+    "alacritty.exe",
+    "mintty.exe",
+    "tabby.exe",
+    "warp.exe",
+    "bterm.exe",
+    "wsl.exe",
+    "claude.exe",
+]
+
+priv const RISKY_WORDS: [str; 37] = [
+    "accept", "agree", "allow", "approve", "authorize", "buy", "checkout", "confirm", "deactivate", "delete",
+    "deploy", "discard", "donate", "empty", "erase", "format", "install", "merge", "order", "overwrite",
+    "pay", "post", "publish", "purchase", "remove", "replace", "reset", "restart", "send", "share",
+    "shutdown", "submit", "subscribe", "transfer", "uninstall", "unsubscribe", "wipe",
+]
+
+priv const RISKY_PHRASES: [str; 8] = [
+    "don't save", "don’t save", "log out", "shut down", "sign out", "turn off", "factory", "end task",
+]
+
+pub fn is_protected(app: str) -> bool { listed(PROTECTED_APPS, app) }
+
+pub fn is_terminal(app: str) -> bool { listed(TERMINAL_APPS, app) }
+
+pub fn is_ours(app: str) -> bool { std.text.ascii_lower_str(app).starts_with("blood-drive") }
+
+/// Whether pressing Enter here probably sends a message.
+pub fn enter_sends(t: Target) -> bool {
+    if listed(CHAT_APPS, t.app) { return true }
+    if !listed(BROWSERS, t.app) { return false }
+    let title: str = std.text.ascii_lower_str(t.title)
+    for site in CHAT_SITES {
+        if title.contains(site) { return true }
+    }
+    false
+}
+
+priv fn listed(names: [str], app: str) -> bool {
+    let wanted: str = std.text.ascii_lower_str(app)
+    for name in names {
+        if name == wanted { return true }
+    }
+    false
+}
+
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+/// The first risky word or phrase in `label`, matched on whole words.
+pub fn risky_word(label: str) -> Option<str> {
+    if label.len() > MAX_LABEL_BYTES { return .None }
+    let text: str = std.text.ascii_lower_str(label)
+    for phrase in RISKY_PHRASES {
+        if text.contains(phrase) { return .Some(phrase.clone()) }
+    }
+    let bytes: [u8] = std.bytes.of_str(text).view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        if !is_letter(bytes[at]) {
+            at += 1
+            continue
+        }
+        let end: u64 = at
+        while end < bytes.len() && is_letter(bytes[end]) { end += 1 }
+        for word in RISKY_WORDS {
+            if text[at..end] == word { return .Some(word.clone()) }
+        }
+        at = end
+    }
+    .None
+}
+
+/// Rules shared by every kind of input.
+priv fn common(mode: Mode, target: Target, action: str) -> Verdict {
+    if mode is .Look { return Verdict.Refuse { why: "Blood Drive is in look mode, so it cannot send input" } }
+    if target.app.is_empty() {
+        return Verdict.Refuse { why: "Windows did not say which app would receive this" }
+    }
+    if is_ours(target.app) {
+        return Verdict.Refuse { why: "Blood Drive's own bar is there. Use the keyboard, or move the window you need" }
+    }
+    if is_protected(target.app) {
+        return Verdict.Refuse { why: "${target.app} is protected. A person has to use it" }
+    }
+    if mode is .Strict { return Verdict.Ask { why: "strict mode asks before every action" } }
+    if is_terminal(target.app) {
+        return Verdict.Ask { why: "$action in a terminal can run commands or approve an agent's own prompts" }
+    }
+    .Allow
+}
+
+pub fn judge_click(mode: Mode, target: Target) -> Verdict {
+    let base: Verdict = common(mode, target, "clicking")
+    if !(base is .Allow) { return base }
+    if target.kind == KIND_EDIT || target.kind == KIND_DOCUMENT { return .Allow }
+    if target.kind == KIND_BUTTON && target.label.is_empty() {
+        return Verdict.Ask { why: "this button has no name, so Blood Drive cannot tell what it does" }
+    }
+    match risky_word(target.label) {
+        .Some(word) => Verdict.Ask { why: "the control says \"$word\"" },
+        .None => .Allow,
+    }
+}
+
+pub fn judge_text(mode: Mode, target: Target, text: str) -> Verdict {
+    if target.password {
+        return Verdict.Refuse { why: "this is a password field. A person has to fill it in" }
+    }
+    let base: Verdict = common(mode, target, "typing")
+    if base is .Allow && text.contains("\n") && enter_sends(target) {
+        return Verdict.Ask { why: "a line break here may send the message" }
+    }
+    base
+}
+
+pub fn judge_chord(mode: Mode, target: Target, chord: Chord) -> Verdict {
+    let base: Verdict = common(mode, target, "pressing keys")
+    if !(base is .Allow) { return base }
+    if target.password { return Verdict.Refuse { why: "this is a password field. A person has to use it" } }
+    let win: bool = chord.has(VK_LWIN) || chord.has(VK_RWIN)
+    if win && (chord.has(0x52) || chord.has(0x58)) {
+        return Verdict.Ask { why: "this opens a Windows menu that can run commands" }
+    }
+    if win && chord.has(0x4C) { return Verdict.Refuse { why: "this locks the PC" } }
+    if chord.has(VK_MENU) && chord.has(VK_F4) { return Verdict.Ask { why: "this closes the window" } }
+    if chord.has(VK_RETURN) && !chord.has(VK_SHIFT) && enter_sends(target) {
+        return Verdict.Ask { why: "Enter here may send the message" }
+    }
+    if chord.has(VK_CONTROL) && chord.has(VK_RETURN) { return Verdict.Ask { why: "this often sends a message" } }
+    if chord.has(VK_DELETE) && target.kind != KIND_EDIT && target.kind != KIND_DOCUMENT {
+        return Verdict.Ask { why: "Delete may remove the selected item" }
+    }
+    let presses: bool = chord.has(VK_RETURN) || chord.has(0x20)
+    if presses && target.kind != KIND_EDIT && target.kind != KIND_DOCUMENT {
+        if risky_word(target.label) is .Some(word) {
+            return Verdict.Ask { why: "the focused control says \"$word\"" }
+        }
+    }
+    .Allow
+}
+
+/// Whether text can be typed literally. Tab and line breaks have keys of their own.
+pub fn typable(text: str) -> bool {
+    for c in std.bytes.of_str(text) {
+        if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7F { return false }
+    }
+    true
+}

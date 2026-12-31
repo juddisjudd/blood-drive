@@ -1,0 +1,113 @@
+namespace blood_drive
+
+pub const VK_BACK: u16 = 0x08
+pub const VK_TAB: u16 = 0x09
+pub const VK_RETURN: u16 = 0x0D
+pub const VK_SHIFT: u16 = 0x10
+pub const VK_CONTROL: u16 = 0x11
+pub const VK_MENU: u16 = 0x12
+pub const VK_DELETE: u16 = 0x2E
+pub const VK_LWIN: u16 = 0x5B
+pub const VK_RWIN: u16 = 0x5C
+pub const VK_F4: u16 = 0x73
+
+pub const MAX_CHORD_KEYS: u64 = 4
+
+@derive(Eq, Show)
+pub struct Chord {
+    pub keys: Vec<u16>
+}
+
+@derive(Eq, Show)
+pub enum KeyError {
+    Empty
+    TooMany
+    Unknown { name: str }
+    ModifiersMustComeFirst
+}
+
+pub fn KeyError.describe(e: KeyError) -> str {
+    match e {
+        .Empty => "the key chord is empty",
+        .TooMany => "a chord holds at most ${MAX_CHORD_KEYS} keys",
+        .Unknown { name } => "unknown key \"$name\"",
+        .ModifiersMustComeFirst => "write modifiers first and one ordinary key last, such as ctrl+shift+s",
+    }
+}
+
+pub fn is_modifier(vk: u16) -> bool {
+    vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN
+}
+
+/// Keys that need KEYEVENTF_EXTENDEDKEY, or Windows reads them as numeric keypad keys.
+pub fn is_extended(vk: u16) -> bool {
+    (vk >= 0x21 && vk <= 0x28) || vk == 0x2C || vk == 0x2D || vk == VK_DELETE || vk == VK_LWIN || vk == VK_RWIN || vk == 0x5D
+}
+
+priv fn named_key(name: str) -> Option<u16> {
+    let vk: u16 = match name {
+        "ctrl" | "control" => VK_CONTROL,
+        "alt" => VK_MENU,
+        "shift" => VK_SHIFT,
+        "win" | "windows" | "super" | "meta" => VK_LWIN,
+        "enter" | "return" => VK_RETURN,
+        "tab" => VK_TAB,
+        "esc" | "escape" => 0x1B,
+        "space" => 0x20,
+        "backspace" => VK_BACK,
+        "delete" | "del" => VK_DELETE,
+        "insert" => 0x2D,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "menu" => 0x5D,
+        "printscreen" => 0x2C,
+        "f1" => 0x70,
+        "f2" => 0x71,
+        "f3" => 0x72,
+        "f4" => VK_F4,
+        "f5" => 0x74,
+        "f6" => 0x75,
+        "f7" => 0x76,
+        "f8" => 0x77,
+        "f9" => 0x78,
+        "f10" => 0x79,
+        "f11" => 0x7A,
+        "f12" => 0x7B,
+        "plus" | "=" => 0xBB,
+        "minus" | "-" => 0xBD,
+        "," => 0xBC,
+        "." => 0xBE,
+        "/" => 0xBF,
+        _ => 0,
+    }
+    if vk != 0 { return .Some(vk) }
+    if name.len() != 1 { return .None }
+    let c: u8 = name.byte(0)
+    if c >= 'a' && c <= 'z' { return .Some((c - 'a').to_u16() + 0x41) }
+    if c >= '0' && c <= '9' { return .Some(c.to_u16()) }
+    .None
+}
+
+pub fn parse_chord(text: str) -> Chord fails { KeyError } {
+    let lowered: str = std.text.ascii_lower_str(text.trim())
+    if lowered.is_empty() { fail .Empty }
+    let keys: Vec<u16> = []
+    let ordinary: bool = false
+    for part in lowered.split("+") {
+        let name: str = part.trim()
+        let .Some(vk) = named_key(name) else { fail KeyError.Unknown { name: name.clone() } }
+        if ordinary { fail .ModifiersMustComeFirst }
+        if !is_modifier(vk) { ordinary = true }
+        keys.push(vk)
+    }
+    if keys.len() > MAX_CHORD_KEYS { fail .TooMany }
+    Chord { keys }
+}
+
+pub fn Chord.has(c: Chord, vk: u16) -> bool { c.keys.contains(vk) }

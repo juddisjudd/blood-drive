@@ -1,0 +1,35 @@
+namespace blood_drive
+
+priv fn solid(n: u64, v: u8) -> Vec<u8> { Vec.filled(n, v) }
+
+priv const AREA: Rect = Rect { left: 100, top: 50, right: 110, bottom: 60 }
+
+test "hidden windows turn black and nothing else does" {
+    let pixels: Vec<u8> = Vec.filled(400, 200)
+    black_out(mut pixels, AREA, Rect { left: 105, top: 55, right: 500, bottom: 500 })
+    assert pixels[(5 * 10 + 5) * 4] == 0
+    assert pixels[(9 * 10 + 9) * 4 + 2] == 0
+    assert pixels[(5 * 10 + 4) * 4] == 200
+    assert pixels[(4 * 10 + 5) * 4] == 200
+}
+
+test "a hidden window outside the capture changes nothing" {
+    let pixels: Vec<u8> = Vec.filled(400, 200)
+    black_out(mut pixels, AREA, Rect { left: 0, top: 0, right: 100, bottom: 50 })
+    assert pixels == Vec.filled(400, 200)
+}
+
+test "a crop takes the right pixels" {
+    let pixels: Vec<u8> = Vec.filled(400, 0)
+    pixels[(2 * 10 + 3) * 4] = 9
+    let part = crop(pixels, AREA, Rect { left: 103, top: 52, right: 105, bottom: 54 })
+    assert part.len() == 16
+    assert part[0] == 9
+}
+
+test "small colour shifts are not a change, and a new picture is" {
+    let a: Vec<u8> = Vec.filled(400, 100)
+    assert changed_share(a, solid(400, 120)) == 0
+    assert changed_share(a, solid(400, 200)) == 1000
+    assert changed_share(a, solid(396, 100)) == 1000
+}

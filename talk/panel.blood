@@ -1,0 +1,592 @@
+/// The settings window.
+namespace blood_talk
+
+pub enum VoiceState {
+    Missing { why: str }
+    Fetching { done: u64 }
+    Installed
+}
+
+/// How far the setup of the wake phrase has come.
+pub struct LessonState {
+    pub done: u64 = 0
+    pub heard: str = ""
+}
+
+pub struct Panel {
+    pub update: UpdateState = .Resting
+    /// Whether this copy can replace its own files.
+    pub packaged: bool = false
+    pub lesson: Option<LessonState> = .None
+    pub open: bool = false
+    /// Whether the list of models is open.
+    pub choosing: bool = false
+    /// Which assistants are on this PC, in the order of `assistants`.
+    pub found: Vec<bool> = [true, false, false]
+    pub models: Vec<ModelName> = []
+    /// The model in use.
+    pub current: str = ""
+    /// What the person typed to find a model.
+    pub filter: ui.TextField = ui.TextField {}
+    pub startup: bool = false
+    pub voice: VoiceState = .Missing { why: "" }
+}
+
+pub enum PanelMsg {
+    Open
+    Close
+    Assistant { pick: Assistant }
+    Choose
+    Model { id: str }
+    Filter { change: ui.FieldChange }
+    Startup
+    Wake
+    Teach
+    SkipLesson
+    Updates
+    CheckUpdate
+    InstallUpdate
+    Support
+    Through
+    ResetSpot
+    Aloud
+    Natural { on: bool }
+    Speaker { name: str }
+    Pace { pace: i64 }
+    Fetch
+    StopFetching
+}
+
+pub const PANEL_W: f32 = 520.0
+pub const PANEL_H: f32 = 1190.0
+
+pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
+    match move m {
+        .Open => {
+            b.panel.open = !b.panel.open
+            b.panel.choosing = false
+            return
+        }
+        .Close => {
+            b.panel.open = false
+            b.end_lesson(mut out)
+            return
+        }
+        .Choose => {
+            b.panel.choosing = !b.panel.choosing
+            b.panel.filter.set("")
+            return
+        }
+        .Filter { change } => {
+            let _ = b.panel.filter.apply_change(change)
+            return
+        }
+        .Startup => {
+            b.panel.startup = !b.panel.startup
+            out.push(.Startup { on: b.panel.startup })
+            return
+        }
+        .Wake => {
+            b.settings.wake = !b.settings.wake
+            b.panel.lesson = .None
+            out.push(.UseWake)
+            if b.settings.wake && b.settings.habit.level == 0.0 { b.teach(mut out) }
+        }
+        .Updates => {
+            b.settings.updates = !b.settings.updates
+            out.push(.AutoUpdate)
+        }
+        .CheckUpdate => {
+            b.panel.update = .Checking
+            out.push(.CheckUpdate)
+            return
+        }
+        .InstallUpdate => {
+            if b.panel.packaged {
+                b.panel.update = .Getting { done: 0, all: 1 }
+                out.push(.InstallUpdate)
+            } else { out.push(.Open { url: RELEASES.clone() }) }
+            return
+        }
+        .Support => {
+            out.push(.Open { url: SUPPORT.clone() })
+            return
+        }
+        .Through => b.settings.through = !b.settings.through,
+        .ResetSpot => b.settings.spot = .None,
+        .Teach => {
+            b.teach(mut out)
+            return
+        }
+        .SkipLesson => {
+            b.end_lesson(mut out)
+            return
+        }
+        .Fetch => {
+            b.panel.voice = .Fetching { done: 0 }
+            out.push(.Fetch)
+            return
+        }
+        .StopFetching => {
+            out.push(.StopFetching)
+            return
+        }
+        .Assistant { pick } => {
+            if pick == b.settings.assistant { return }
+            b.settings.assistant = pick
+            b.panel.models.clear()
+            b.panel.current = ""
+            b.panel.choosing = false
+            b.change_assistant(mut out)
+        }
+        .Model { id } => {
+            b.settings.models[b.settings.assistant.index()] = id.clone()
+            b.panel.current = id
+            b.panel.choosing = false
+            b.change_assistant(mut out)
+        }
+        .Aloud => {
+            b.settings.aloud = !b.settings.aloud
+            if !b.settings.aloud { out.push(.Hush) }
+        }
+        .Natural { on } => {
+            b.settings.natural = on
+            out.push(.UseVoice)
+            if !on || b.panel.voice is .Installed { b.preview(mut out) }
+        }
+        .Speaker { name } => {
+            b.settings.speaker = name
+            out.push(.UseVoice)
+            b.preview(mut out)
+        }
+        .Pace { pace } => {
+            b.settings.pace = pace
+            out.push(.UseVoice)
+            b.preview(mut out)
+        }
+    }
+    out.push(.Save)
+}
+
+pub fn Bar.end_lesson(mut b: Bar, mut out: Vec<Wish>) {
+    if b.panel.lesson is .None { return }
+    b.panel.lesson = .None
+    out.push(.UseWake)
+}
+
+priv fn Bar.teach(mut b: Bar, mut out: Vec<Wish>) {
+    b.stop(mut out)
+    b.panel.lesson = .Some(LessonState {})
+    out.push(.Teach)
+}
+
+priv fn Bar.change_assistant(mut b: Bar, mut out: Vec<Wish>) {
+    b.stop(mut out)
+    b.trouble = ""
+    b.reply = ""
+    b.question = ""
+    out.push(.UseAssistant)
+}
+
+/// Lets the person hear the voice they picked.
+pub fn Bar.preview(b: Bar, mut out: Vec<Wish>) {
+    if !b.settings.aloud { return }
+    out.push(.Hush)
+    let who: str = if b.settings.natural { "Hi, I'm ${b.settings.speaker}." } else { "Hi." }
+    out.push(.Say { text: "$who What should I do for you?" })
+}
+
+/// The models whose name or id contains what the person typed.
+pub fn Bar.models(b: Bar) -> Vec<ModelName> {
+    let wanted: str = std.text.ascii_lower_str(b.panel.filter.value.trim())
+    let out: Vec<ModelName> = []
+    for m in b.panel.models {
+        if wanted.is_empty() || std.text.ascii_lower_str("${m.name} ${m.id}").contains(wanted) { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn Bar.model_name(b: Bar) -> str {
+    let id: str = b.panel.current.clone()
+    for m in b.panel.models {
+        if m.id == id { return if m.name.len() + m.id.len() <= 54 { "${m.name} (${m.id})" } else { m.name.clone() } }
+    }
+    if !id.is_empty() { id } else if b.trouble.is_empty() { "Connecting…" } else { "Not connected" }
+}
+
+priv const ROW: f32 = 46.0
+
+pub fn draw_panel(b: Bar, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: .Some(blood_paint.ground()) })
+    v.scroll("page", ui.Box { style: page, w: .Fill, h: .Fill, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 24.0 } }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            heading(mut v, "who", "Assistant")
+            group(mut v, "assistants") { mut v =>
+                for i in 0..3 {
+                    let a: Assistant = assistants()[i]
+                    let found: bool = b.panel.found[i]
+                    if i > 0 { line(mut v, "line$i") }
+                    choice(mut v, a.name(), a.name(), if found { "" } else { "Not installed" }, a == b.settings.assistant, found, .Panel { change: .Assistant { pick: a } })
+                }
+                line(mut v, "line-model")
+                draw_model(b, mut v)
+            }
+            note(mut v, "note", b.settings.assistant.note())
+            v.spacer("space", .Fill, .Fixed { pt: 8.0 })
+            heading(mut v, "app", "App")
+            group(mut v, "app-rows") { mut v =>
+                toggle(mut v, "startup", "Start with Windows", b.panel.startup, .Panel { change: .Startup })
+                line(mut v, "line-through")
+                toggle(mut v, "through", "Let clicks pass through the drop", b.settings.through, .Panel { change: .Through })
+                if b.settings.spot is .Some(_) {
+                    line(mut v, "line-spot")
+                    v.row("spot", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                        v.text("name", "Drop position", v.style(name_style(true)))
+                        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                        push_button(mut v, "reset", "Reset", false, .Panel { change: .ResetSpot })
+                    }
+                }
+                line(mut v, "line-wake")
+                toggle(mut v, "wake", "Listen for \"Hey Blood Drive\"", b.settings.wake, .Panel { change: .Wake })
+                if b.settings.wake {
+                    line(mut v, "line-lesson")
+                    draw_lesson(b, mut v)
+                }
+            }
+            if b.settings.through { note(mut v, "through-note", "Right-click the tray icon for the menu. To drag the drop, turn this off.") }
+            if b.settings.wake { note(mut v, "wake-note", "The microphone stays open. Sound is checked on this PC and is not saved or sent.") }
+            v.spacer("space-voice", .Fill, .Fixed { pt: 8.0 })
+            heading(mut v, "sound", "Voice")
+            group(mut v, "voice") { mut v =>
+                toggle(mut v, "aloud", "Read replies aloud", b.settings.aloud, .Panel { change: .Aloud })
+                line(mut v, "line-kind")
+                setting(mut v, "kind", "Style") { mut v =>
+                    segment(mut v, "windows", "Windows", !b.settings.natural, .Panel { change: .Natural { on: false } })
+                    segment(mut v, "natural", "Natural", b.settings.natural, .Panel { change: .Natural { on: true } })
+                }
+                line(mut v, "line-pace")
+                setting(mut v, "pace", "Speed") { mut v =>
+                    for (name, pace) in [("Slower", -1i64), ("Normal", 0i64), ("Faster", 1i64)] {
+                        segment(mut v, name, name, b.settings.pace == pace, .Panel { change: .Pace { pace } })
+                    }
+                }
+                if b.settings.natural && !(b.panel.voice is .Installed) {
+                    line(mut v, "line-fetch")
+                    draw_fetch(b, mut v)
+                }
+            }
+            if b.settings.natural && b.panel.voice is .Installed { draw_speakers(b, mut v) }
+            v.spacer("space-about", .Fill, .Fixed { pt: 8.0 })
+            heading(mut v, "about", "About")
+            group(mut v, "about-rows") { mut v =>
+                draw_version(b, mut v)
+                line(mut v, "line-updates")
+                toggle(mut v, "updates", "Check for updates", b.settings.updates, .Panel { change: .Updates })
+                line(mut v, "line-support")
+                link(mut v, "support", "Support this project", "Ko-fi", .Panel { change: .Support })
+            }
+        }
+    }
+}
+
+priv fn note(mut v: ui.View<Msg>, key: str, text: str) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style {
+        color: .Some(blood_paint.quiet()), pad: ui.Insets.xy(4.0, 2.0), font: ui.Font { size_pt: 12.5, face: blood_paint.REGULAR, line_height: 18.0 },
+    }))
+}
+
+priv fn heading(mut v: ui.View<Msg>, key: str, name: str) {
+    v.text_box(key, name, .Fill, .Hug, v.style(ui.Style { color: .Some(blood_paint.bright()), pad: ui.Insets.xy(4.0, 2.0), font: ui.Font { size_pt: 15.0, face: blood_paint.SEMIBOLD } }))
+    v.describe_heading()
+}
+
+priv fn group(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let card = v.style(ui.Style { bg: .Some(blood_paint.raised()), radius: 12.0, border_w: 1.0, border: .Some(blood_paint.lifted()), clip_children: true })
+    v.col(key, ui.Box { style: card, w: .Fill, h: .Hug }, body)
+}
+
+priv fn line(mut v: ui.View<Msg>, key: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, pad: ui.Insets { left: 14.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        v.col("ink", ui.Box { style: v.style(ui.Style { bg: .Some(blood_paint.lifted()) }), w: .Fill, h: .Fill }) { mut _v => }
+    }
+}
+
+priv fn name_style(on: bool) -> ui.Style {
+    blood_paint.text(if on { blood_paint.bright() } else { blood_paint.quiet() }, 14.0, blood_paint.MEDIUM)
+}
+
+/// A full-width row that can be picked. The picked one has a red dot.
+priv fn choice(mut v: ui.View<Msg>, key: str, name: str, detail: str, on: bool, can: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+        let label: str = if detail.is_empty() { name.clone() } else { "$name, $detail" }
+        if can {
+            let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 11.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()) })
+            v.button_box("press", "", .Fill, .Fill, face, move msg)
+            v.describe_label(label)
+            v.describe_radio(on)
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            if can { v.decorative() }
+            dot(mut v, on)
+            v.text("name", name, v.style(name_style(can)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if !detail.is_empty() { v.text("detail", detail, v.style(blood_paint.text(blood_paint.quiet(), 12.5, blood_paint.REGULAR))) }
+        }
+    }
+}
+
+priv fn setting(mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.text("name", name, v.style(name_style(true)))
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let well = v.style(ui.Style { bg: .Some(blood_paint.ground()), radius: 9.0, pad: ui.Insets.all(2.0) })
+        v.row("well", ui.Box { style: well, w: .Hug, h: .Hug, gap: 2.0 }, body)
+    }
+}
+
+priv fn segment(mut v: ui.View<Msg>, key: str, name: str, on: bool, move msg: Msg) {
+    let face = v.style(ui.Style {
+        bg: .Some(if on { blood_paint.lifted() } else { ui.Color.clear() }), radius: 7.0,
+        color: .Some(if on { blood_paint.bright() } else { blood_paint.quiet() }), hover_color: .Some(blood_paint.bright()),
+        font: ui.Font.aligned(13.0, blood_paint.MEDIUM, .Center),
+    })
+    v.button_box(key, name, .Fixed { pt: 76.0 }, .Fixed { pt: 28.0 }, face, move msg)
+    v.describe_radio(on)
+}
+
+priv fn draw_model(b: Bar, mut v: ui.View<Msg>) {
+    v.stack("model", ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+        let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 11.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()) })
+        v.button_box("press", "", .Fill, .Fill, face, .Panel { change: .Choose })
+        v.describe_label("Model, ${b.model_name()}")
+        v.describe(if b.panel.choosing { ui.EXPANDED } else { 0u8 }, "")
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text("name", "Model", v.style(name_style(true)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            v.text("value", b.model_name(), v.style(blood_paint.text(blood_paint.quiet(), 13.0, blood_paint.REGULAR)))
+            v.icon_styled("sign", if b.panel.choosing { "chevron.up" } else { "chevron.down" }, ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec {}, v.style(ui.Style { color: .Some(blood_paint.quiet()) }))
+        }
+    }
+    if !b.panel.choosing || b.panel.models.is_empty() { return }
+    line(mut v, "line-models")
+    if b.panel.models.len() > 12 { draw_filter(b, mut v) }
+    let models: Vec<ModelName> = b.models()
+    let rows: u64 = std.num.min(models.len(), MOST_MODELS)
+    if rows == 0 { return hint(mut v, "none", "No model matches.") }
+    v.scroll("models", ui.Box { style: v.style(ui.Style { bg: .Some(blood_paint.ground()) }), w: .Fill, h: .Fixed { pt: std.num.min(rows.to_f32(), 5.5) * MODEL_ROW } }) { mut v =>
+        for i in 0..rows {
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => model_row(mut v, models[i], models[i].id == b.panel.current) }
+        }
+    }
+    if models.len() > rows { hint(mut v, "more", "${models.len() - rows} more. Type to find one.") }
+}
+
+priv const MODEL_ROW: f32 = 50.0
+/// Drawing every model of a long list would make typing slow.
+priv const MOST_MODELS: u64 = 40
+
+priv fn hint(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        v.text("words", text, v.style(blood_paint.text(blood_paint.quiet(), 12.5, blood_paint.REGULAR)))
+    }
+}
+
+priv fn draw_filter(b: Bar, mut v: ui.View<Msg>) {
+    v.row("filter", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0) }) { mut v =>
+        let box = v.style(ui.Style {
+            bg: .Some(blood_paint.ground()), color: .Some(if b.panel.filter.value.is_empty() { blood_paint.quiet() } else { blood_paint.bright() }), radius: 7.0, pad: ui.Insets.xy(10.0, 8.0),
+            border_w: 1.0, border: .Some(blood_paint.rim()), caret_ink: .Some(blood_paint.crimson()), font: ui.Font { size_pt: 13.5, face: blood_paint.REGULAR },
+        })
+        v.text_field("find", "Find a model…", b.panel.filter, ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: box }) { move change => .Panel { change: .Filter { change } } }
+    }
+}
+
+priv fn dot(mut v: ui.View<Msg>, on: bool) {
+    v.canvas("dot", ui.Size { w: 16.0, h: 16.0 }) { mut c, _t =>
+        let ink: ui.Color = if on { blood_paint.crimson() } else { ui.Color.from_rgb(0x5A5A63, 1.0) }
+        c.arc(ui.canvas.Pt.new(8.0, 8.0), if on { 5.0 } else { 6.75 }, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: if on { 5.0 } else { 1.5 }, ink })
+    }
+}
+
+priv fn model_row(mut v: ui.View<Msg>, m: ModelName, on: bool) {
+    v.stack("model", ui.Box { w: .Fill, h: .Fixed { pt: MODEL_ROW } }) { mut v =>
+        let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 11.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()) })
+        v.button_box("press", "", .Fill, .Fill, face, .Panel { change: .Model { id: m.id.clone() } })
+        v.describe_label("${m.name}, ${m.id}")
+        v.describe_radio(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.decorative()
+            dot(mut v, on)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                v.text("name", m.name, v.style(name_style(true)))
+                v.text("id", m.id, v.style(blood_paint.text(blood_paint.quiet(), 12.0, blood_paint.REGULAR)))
+            }
+        }
+    }
+}
+
+priv fn toggle(mut v: ui.View<Msg>, key: str, name: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+        let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 11.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()) })
+        v.button_box("press", "", .Fill, .Fill, face, move msg)
+        v.describe_label(name)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text("name", name, v.style(name_style(true)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            let track = v.style(ui.Style { bg: .Some(if on { blood_paint.crimson() } else { ui.Color.from_rgb(0x4A4A52, 1.0) }), corners: .Capsule, pad: ui.Insets { left: if on { 18.0 } else { 2.0 }, top: 2.0, right: 0.0, bottom: 0.0 } })
+            v.row("track", ui.Box { style: track, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
+                v.col("knob", ui.Box { style: v.style(ui.Style { bg: .Some(blood_paint.white()), corners: .Capsule }), w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut _v => }
+            }
+        }
+    }
+}
+
+priv fn draw_version(b: Bar, mut v: ui.View<Msg>) {
+    v.row("version", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 14.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        let trouble: bool = b.panel.update is .Failed { .. }
+        let words: str = match b.panel.update {
+            .Resting => "",
+            .Checking => "Checking…",
+            .Latest => "Up to date",
+            .Found { version } => "Version $version is available",
+            .Getting { done, all } => "Updating, ${std.num.min(done * 100 / std.num.max(all, 1), 100)}%",
+            .Failed { why } => "$why.",
+        }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.text("name", "Blood Drive ${blood_paint.VERSION}", v.style(name_style(true)))
+            if !words.is_empty() {
+                v.text("state", words, v.style(blood_paint.text(if trouble { blood_paint.amber() } else { blood_paint.quiet() }, 12.5, blood_paint.REGULAR)))
+                v.describe_live_polite()
+            }
+        }
+        match b.panel.update {
+            .Found { .. } => push_button(mut v, "install", if b.panel.packaged { "Update" } else { "View" }, true, .Panel { change: .InstallUpdate }),
+            .Checking | .Getting { .. } => (),
+            _ => push_button(mut v, "check", "Check now", false, .Panel { change: .CheckUpdate }),
+        }
+    }
+}
+
+/// A row that opens a web page.
+priv fn link(mut v: ui.View<Msg>, key: str, name: str, site: str, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW } }) { mut v =>
+        let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 11.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()) })
+        v.button_box("press", "", .Fill, .Fill, face, move msg)
+        v.describe_label("$name on $site")
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text("name", name, v.style(name_style(true)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            v.text("site", site, v.style(blood_paint.text(blood_paint.quiet(), 13.0, blood_paint.REGULAR)))
+            v.icon_styled("sign", "chevron.right", ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec {}, v.style(ui.Style { color: .Some(blood_paint.quiet()) }))
+        }
+    }
+}
+
+priv fn draw_lesson(b: Bar, mut v: ui.View<Msg>) {
+    v.row("lesson", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 14.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        let quiet = v.style(blood_paint.text(blood_paint.quiet(), 12.5, blood_paint.REGULAR))
+        match b.panel.lesson {
+            .Some(l) => {
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.text("ask", "Say \"Hey Blood Drive\"", v.style(name_style(true)))
+                    v.describe_live_polite()
+                    if l.heard.is_empty() { v.text("count", "${l.done} of $LESSONS", quiet) }
+                        else { v.text("heard", "Heard \"${one_line(l.heard)}\". Try again.", v.style(blood_paint.text(blood_paint.amber(), 12.5, blood_paint.REGULAR))) }
+                }
+                v.canvas("dots", ui.Size { w: 52.0, h: 16.0 }) { mut c, _t =>
+                    for i in 0..LESSONS {
+                        let on: bool = i < l.done
+                        let ink: ui.Color = if on { blood_paint.crimson() } else { ui.Color.from_rgb(0x5A5A63, 1.0) }
+                        c.arc(ui.canvas.Pt.new(8.0 + i.to_f32() * 18.0, 8.0), if on { 3.0 } else { 5.0 }, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: if on { 6.0 } else { 1.5 }, ink })
+                    }
+                }
+                v.decorative()
+                push_button(mut v, "skip", "Skip", false, .Panel { change: .SkipLesson })
+            }
+            .None => {
+                let known: bool = b.settings.habit.level > 0.0
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.text("state", if known { "Tuned to your voice" } else { "Not tuned to your voice" }, v.style(name_style(true)))
+                    v.text("why", "Anyone who says the phrase can start it.", quiet)
+                }
+                push_button(mut v, "teach", if known { "Redo" } else { "Set up" }, false, .Panel { change: .Teach })
+            }
+        }
+    }
+}
+
+priv fn megabytes(n: u64) -> u64 { (n + 500_000) / 1_000_000 }
+
+priv fn draw_fetch(b: Bar, mut v: ui.View<Msg>) {
+    v.row("fetch", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 14.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        let all: u64 = voice_size()
+        let quiet = v.style(blood_paint.text(blood_paint.quiet(), 12.5, blood_paint.REGULAR))
+        match b.panel.voice {
+            .Fetching { done } => {
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("size", "Downloading… ${megabytes(done)} of ${megabytes(all)} MB", v.style(name_style(true)))
+                    v.canvas("bar", ui.Size { w: 330.0, h: 4.0 }) { mut c, _t =>
+                        let part: f32 = std.num.min(done.to_f32() / all.to_f32(), 1.0)
+                        c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(328.0, 2.0), ui.canvas.StrokeStyle { width: 4.0, ink: blood_paint.lifted(), caps: ui.CAP_ROUND })
+                        c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(2.0 + 326.0 * part, 2.0), ui.canvas.StrokeStyle { width: 4.0, ink: blood_paint.crimson(), caps: ui.CAP_ROUND })
+                    }
+                    v.describe_range(done.to_f32(), 0.0, all.to_f32())
+                }
+                push_button(mut v, "stop", "Cancel", false, .Panel { change: .StopFetching })
+            }
+            .Missing { why } => {
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("title", "Ten natural voices", v.style(name_style(true)))
+                    if why.is_empty() { v.text("size", "${megabytes(all)} MB. They run on this PC.", quiet) }
+                        else { v.text("why", "$why.", v.style(blood_paint.text(blood_paint.amber(), 12.5, blood_paint.REGULAR))) }
+                }
+                push_button(mut v, "get", if why.is_empty() { "Download" } else { "Try again" }, true, .Panel { change: .Fetch })
+            }
+            .Installed => (),
+        }
+    }
+}
+
+priv fn push_button(mut v: ui.View<Msg>, key: str, name: str, main: bool, move msg: Msg) {
+    let face = v.style(ui.Style {
+        bg: .Some(if main { blood_paint.bright() } else { blood_paint.lifted() }), hover_bg: .Some(if main { blood_paint.white() } else { blood_paint.rim() }),
+        color: .Some(if main { blood_paint.ground() } else { blood_paint.bright() }), radius: 9.0, font: ui.Font.aligned(13.0, blood_paint.SEMIBOLD, .Center),
+    })
+    v.button_box(key, name, .Fixed { pt: 96.0 }, .Fixed { pt: 34.0 }, face, move msg)
+}
+
+priv fn draw_speakers(b: Bar, mut v: ui.View<Msg>) {
+    let all: Vec<Speaker> = speakers()
+    v.col("speakers", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0..(all.len() / 2) {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                speaker(mut v, "left", all[i * 2], b.settings.speaker)
+                speaker(mut v, "right", all[i * 2 + 1], b.settings.speaker)
+            }
+        }
+    }
+}
+
+priv fn speaker(mut v: ui.View<Msg>, key: str, s: Speaker, chosen: str) {
+    let on: bool = s.name == chosen
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 42.0 } }) { mut v =>
+        let face = v.style(ui.Style {
+            bg: .Some(blood_paint.raised()), radius: 10.0, focus_for: v.scope_id().child("press"), hover_bg: .Some(blood_paint.lifted()),
+            border_w: if on { 1.5 } else { 1.0 }, border: .Some(if on { blood_paint.crimson() } else { blood_paint.lifted() }),
+        })
+        v.button_box("press", "", .Fill, .Fill, face, .Panel { change: .Speaker { name: s.name.clone() } })
+        v.describe_label("${s.name}, ${s.manner}")
+        v.describe_radio(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text("name", s.name, v.style(name_style(true)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            v.text("manner", s.manner, v.style(blood_paint.text(blood_paint.quiet(), 12.0, blood_paint.REGULAR)))
+        }
+    }
+}

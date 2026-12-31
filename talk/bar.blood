@@ -1,0 +1,380 @@
+namespace blood_talk
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// The speech model is loading. Typing already works.
+    Loading
+    Idle
+    Listening
+    /// The person stopped talking and the last words are being written down.
+    Hearing
+    Thinking
+}
+
+pub struct Bar {
+    pub private: bool = true
+    pub reduced: bool = false
+    pub now: u64 = 0
+    pub phase: Phase = .Loading
+    pub ears_ready: bool = false
+    pub hands_free: bool = false
+    pub level: f32 = 0.0
+    pub question: str = ""
+    pub reply: str = ""
+    pub said: u64 = 0
+    pub doing: str = ""
+    pub trouble: str = ""
+    pub settings: Settings = Settings {}
+    pub panel: Panel = Panel {}
+    pub typing: bool = false
+    pub typing_from: u64 = 0
+    pub field: ui.TextField = ui.TextField {}
+    pub quit: bool = false
+    /// Whether to start again after quitting, as the new version.
+    pub again: bool = false
+    /// The version that the bubble already told about.
+    pub told: str = ""
+    /// Whether only the icon beside the clock is showing.
+    pub hidden: bool = false
+    pub tray_ready: bool = false
+    pub tray_lost: bool = false
+    /// Whether the mouse moved the drop, so that letting go is not a click.
+    pub dragged: bool = false
+    /// Whether the bar came out of the tray for one request and should go back.
+    pub visiting: bool = false
+    pub rested: u64 = 0
+    /// Until when the bubble shows how to start.
+    pub hint_until: u64 = 0
+}
+
+/// What the bar wants done outside itself.
+pub enum Wish {
+    Hear { hands_free: bool }
+    StopHearing
+    ForgetHearing
+    Ask { text: str }
+    Interrupt
+    Say { text: str }
+    Hush
+    /// `from` is the window that gets the keyboard back, or 0 for the one in front.
+    TakeKeyboard { from: u64 }
+    RaiseSettings
+    GiveKeyboardBack
+    Save
+    UseAssistant
+    UseVoice
+    Fetch
+    StopFetching
+    Startup { on: bool }
+    CheckUpdate
+    InstallUpdate
+    AutoUpdate
+    Open { url: str }
+    UseWake
+    Teach
+    /// Opens the tray menu at the pointer.
+    Menu
+}
+
+pub enum Msg {
+    Tick
+    /// A click on the drop.
+    Press
+    Menu
+    Dismiss
+    Type
+    Edit { change: ui.FieldChange }
+    Send
+    /// The typing window has opened and can take the caret.
+    Focus
+    Leave
+    Panel { change: PanelMsg }
+}
+
+/// Whether clicks pass through the drop. Without the tray icon, nothing else could open the menu.
+pub fn Bar.through(b: Bar) -> bool { b.settings.through && !b.tray_lost }
+
+pub fn Bar.busy(b: Bar) -> bool { b.phase is .Thinking || b.phase is .Hearing }
+pub fn Bar.moving(b: Bar) -> bool { b.busy() || b.phase is .Listening || b.level > 0.01 }
+
+pub fn Bar.start_listening(mut b: Bar, hands_free: bool, mut out: Vec<Wish>) {
+    if !b.ears_ready || b.phase is .Listening || b.phase is .Hearing || b.panel.lesson is .Some(_) { return }
+    if b.typing { b.leave_typing(mut out) }
+    b.begin_listening(hands_free, mut out)
+    out.push(.Hear { hands_free })
+}
+
+priv fn Bar.begin_listening(mut b: Bar, hands_free: bool, mut out: Vec<Wish>) {
+    b.stop(mut out)
+    if b.hidden { b.visiting = true }
+    b.hidden = false
+    b.phase = .Listening
+    b.hands_free = hands_free
+    b.question = ""
+    b.reply = ""
+    b.trouble = ""
+}
+
+priv const REST_MS: u64 = 6_000
+priv const HINT_MS: u64 = 8_000
+
+pub fn Bar.hinting(b: Bar) -> bool { b.now < b.hint_until }
+
+/// Clears the bubble once it has had time to be read or heard, and sends a visiting drop back to the tray.
+/// Returns whether the screen changed.
+pub fn Bar.settle(mut b: Bar) -> bool {
+    if b.hint_until != 0 && !b.hinting() {
+        b.hint_until = 0
+        return true
+    }
+    let shown: bool = !b.reply.is_empty() || !b.trouble.is_empty()
+    if !(b.phase is .Idle) || b.typing || !(shown || b.visiting) {
+        b.rested = 0
+        return false
+    }
+    if b.rested == 0 { b.rested = b.now }
+    if b.now < b.rested + REST_MS + (b.reply.len() + b.trouble.len()) * 70 { return false }
+    if b.visiting { b.go_away() } else { b.clear_words() }
+    true
+}
+
+priv fn Bar.clear_words(mut b: Bar) {
+    b.reply = ""
+    b.question = ""
+    b.trouble = ""
+    b.rested = 0
+    b.hint_until = 0
+}
+
+priv fn Bar.go_away(mut b: Bar) {
+    b.clear_words()
+    b.visiting = false
+    b.hidden = true
+}
+
+pub fn Bar.finish_listening(mut b: Bar, mut out: Vec<Wish>) {
+    if !(b.phase is .Listening) { return }
+    b.phase = .Hearing
+    out.push(.StopHearing)
+}
+
+pub fn Bar.drop_listening(mut b: Bar, mut out: Vec<Wish>) {
+    if !(b.phase is .Listening) { return }
+    b.phase = .Idle
+    b.question = ""
+    b.level = 0.0
+    if b.visiting && !b.hands_free { b.go_away() }
+    out.push(.ForgetHearing)
+}
+
+/// Stops listening, thinking and speaking.
+pub fn Bar.stop(mut b: Bar, mut out: Vec<Wish>) {
+    b.drop_listening(mut out)
+    if b.phase is .Thinking {
+        out.push(.Interrupt)
+        b.phase = .Idle
+        if b.reply.is_empty() { b.reply = "Stopped." }
+    }
+    out.push(.Hush)
+}
+
+priv fn Bar.leave_typing(mut b: Bar, mut out: Vec<Wish>) {
+    b.typing = false
+    out.push(.GiveKeyboardBack)
+}
+
+priv fn Bar.ask(mut b: Bar, text: str, mut out: Vec<Wish>) {
+    b.question = text.clone()
+    b.reply = ""
+    b.said = 0
+    b.doing = ""
+    b.trouble = ""
+    b.phase = .Thinking
+    out.push(.Ask { text: text.clone() })
+}
+
+/// Leaves only the icon beside the clock. Holding right Ctrl brings the drop back.
+pub fn Bar.hide(mut b: Bar, mut out: Vec<Wish>) {
+    if b.typing { b.leave_typing(mut out) }
+    b.stop(mut out)
+    b.panel.open = false
+    b.end_lesson(mut out)
+    b.go_away()
+}
+
+pub fn Bar.take(mut b: Bar, move m: Msg, mut out: Vec<Wish>) {
+    match move m {
+        .Tick | .Focus => (),
+        .Press => {
+            if b.dragged {
+                b.dragged = false
+                return
+            }
+            b.visiting = false
+            if b.phase is .Listening { b.finish_listening(mut out) } else if b.busy() { b.stop(mut out) } else { b.start_listening(true, mut out) }
+        }
+        .Menu => out.push(.Menu),
+        .Dismiss => if b.phase is .Idle {
+            b.clear_words()
+            out.push(.Hush)
+        },
+        .Type => if b.typing { b.leave_typing(mut out) } else {
+            b.drop_listening(mut out)
+            b.typing = true
+            b.field.set("")
+            out.push(.TakeKeyboard { from: b.typing_from })
+            b.typing_from = 0
+        },
+        .Edit { change } => { let _ = b.field.apply_change(change) }
+        .Send => {
+            let text: str = b.field.value.trim().clone()
+            if text.is_empty() { return }
+            b.leave_typing(mut out)
+            b.stop(mut out)
+            b.ask(text, mut out)
+        }
+        .Leave => if b.typing { b.leave_typing(mut out) },
+        .Panel { change } => b.change(move change, mut out),
+    }
+}
+
+pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
+    match move n {
+        .Ready => {
+            b.ears_ready = true
+            if b.phase is .Loading { b.phase = .Idle }
+            if !b.hidden { b.hint_until = b.now + HINT_MS }
+        }
+        .Level { level } => if b.phase is .Listening { b.level = b.level * 0.6 + std.num.min(level * 7.0, 1.0) * 0.4 },
+        .Words { text } => if b.phase is .Listening { b.question = text },
+        .Heard { text } => {
+            if !(b.phase is .Listening || b.phase is .Hearing) { return }
+            b.level = 0.0
+            if text.is_empty() {
+                b.phase = .Idle
+                b.question = ""
+            } else if only_stop(text) {
+                b.phase = .Idle
+                b.question = ""
+                b.reply = "Stopped."
+            } else { b.ask(text, mut out) }
+        }
+        .Reply { text } => if b.phase is .Thinking {
+            if !b.doing.is_empty() && !b.reply.is_empty() {
+                b.speak_rest(mut out)
+                b.reply = ""
+                b.said = 0
+            }
+            b.doing = ""
+            b.reply.push(text)
+            let end: u64 = sentence_end(b.reply)
+            if end > b.said { b.speak_to(end, mut out) }
+        },
+        .Doing { what } => if b.phase is .Thinking { b.doing = what },
+        .Done => if b.phase is .Thinking {
+            b.speak_rest(mut out)
+            b.phase = .Idle
+            b.doing = ""
+        },
+        .Trouble { why } => {
+            b.trouble = why
+            b.rested = 0
+            b.level = 0.0
+            b.phase = if b.ears_ready { .Idle } else { .Loading }
+        }
+        .Stray { why } => {
+            b.trouble = why
+            b.rested = 0
+            b.phase = .Idle
+            b.doing = ""
+            out.push(.Hush)
+        }
+        .Models { assistant, models, current } => if assistant == b.settings.assistant {
+            b.panel.models = move models
+            b.panel.current = current
+        },
+        .Fetching { done } => b.panel.voice = .Fetching { done },
+        .Fetched => {
+            b.panel.voice = .Installed
+            out.push(.UseVoice)
+            b.preview(mut out)
+        }
+        .Update { state } => {
+            let rest: bool = b.phase is .Idle && !b.hidden && !b.typing && !b.panel.open && b.reply.is_empty() && b.trouble.is_empty()
+            if state is .Found { version } && rest && b.told != version {
+                b.told = version.clone()
+                b.question = ""
+                b.reply = "Version $version is available. Open settings to update."
+            }
+            b.panel.update = move state
+        }
+        .Updated => {
+            b.again = true
+            b.quit = true
+        }
+        .Woke => {
+            if b.phase is .Listening || b.phase is .Hearing { return }
+            if b.typing { b.leave_typing(mut out) }
+            b.begin_listening(true, mut out)
+        }
+        .Lesson { habit, done, heard } => if b.panel.lesson is .Some(_) {
+            b.panel.lesson = if done < LESSONS { .Some(LessonState { done, heard }) } else { .None }
+            if done >= LESSONS {
+                b.settings.habit = habit
+                out.push(.UseWake)
+                out.push(.Save)
+            }
+        },
+        .TrayReady { on } => {
+            b.tray_ready = on
+            b.tray_lost = !on
+            if !on { b.hidden = false }
+        }
+        .Tray { act } => match act {
+            .Toggle => if b.hidden { b.hidden = false } else if b.visiting { b.visiting = false } else { b.hide(mut out) },
+            .Show => b.hidden = false,
+            .Type { from } => if !b.typing {
+                b.typing_from = from
+                if b.hidden { b.visiting = true }
+                b.hidden = false
+                b.take(.Type, mut out)
+            },
+            .Settings => {
+                b.panel.open = true
+                out.push(.RaiseSettings)
+            }
+            .Quit => b.quit = true,
+        },
+        .FetchFailed { why } => b.panel.voice = .Missing { why },
+    }
+}
+
+priv fn Bar.speak_rest(mut b: Bar, mut out: Vec<Wish>) { b.speak_to(b.reply.len(), mut out) }
+
+priv fn Bar.speak_to(mut b: Bar, end: u64, mut out: Vec<Wish>) {
+    if end <= b.said { return }
+    let text: str = speakable(b.reply[b.said..end].clone())
+    b.said = end
+    if b.settings.aloud && !text.is_empty() { out.push(.Say { text }) }
+}
+
+/// The line that matters most right now.
+pub fn Bar.headline(b: Bar) -> str {
+    if !b.trouble.is_empty() { return "${b.trouble}." }
+    match b.phase {
+        .Loading => "Getting ready…",
+        .Listening => if b.question.is_empty() { "Listening…" } else { b.question.clone() },
+        .Hearing => b.question.clone(),
+        .Thinking => if !b.doing.is_empty() { b.doing.clone() } else if b.reply.is_empty() { "Thinking…" } else { b.reply.clone() },
+        .Idle => if b.reply.is_empty() { "Hold Right Ctrl and talk" } else { b.reply.clone() },
+    }
+}
+
+/// The request being worked on, shown small above the headline.
+pub fn Bar.above(b: Bar) -> str {
+    let answering: bool = b.phase is .Thinking || (b.phase is .Idle && !b.reply.is_empty())
+    if answering { b.question.clone() } else { "" }
+}
+
+/// Whether the bar has nothing to report and shows how to start.
+pub fn Bar.inviting(b: Bar) -> bool { b.phase is .Idle && b.trouble.is_empty() && b.reply.is_empty() }

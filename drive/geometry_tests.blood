@@ -1,0 +1,57 @@
+namespace blood_drive
+
+priv const RIGHT_MONITOR: Rect = Rect { left: 3440, top: 0, right: 6880, bottom: 1440 }
+
+test "an ultrawide screen shrinks to the image limit and keeps its shape" {
+    let s = fit(Size { w: 3440, h: 1440 })
+    assert s == Size { w: 1568, h: 656 }
+}
+
+test "a small region is never enlarged" {
+    assert fit(Size { w: 400, h: 300 }) == Size { w: 400, h: 300 }
+}
+
+test "a square screen respects the pixel limit too" {
+    let s = fit(Size { w: 3000, h: 3000 })
+    assert s.w.to_u64() * s.h.to_u64() <= MAX_PIXELS
+}
+
+test "image points land on the second monitor" {
+    let p = image_to_desktop(0, 0, Size { w: 1568, h: 656 }, RIGHT_MONITOR)
+    assert p == .Some(Point { x: 3441, y: 1 })
+}
+
+test "points outside the image are refused" {
+    let size = Size { w: 1568, h: 656 }
+    assert image_to_desktop(1568, 0, size, RIGHT_MONITOR) == .None
+    assert image_to_desktop(-1, 0, size, RIGHT_MONITOR) == .None
+    assert image_to_desktop(0, 656, size, RIGHT_MONITOR) == .None
+}
+
+test "every image point survives the trip to the desktop and back" {
+    let size = Size { w: 1568, h: 656 }
+    for x in 0..1568 {
+        let .Some(p) = image_to_desktop(x.to_i64(), 300, size, RIGHT_MONITOR) else { assert false; return }
+        let .Some(back) = desktop_to_image(p, size, RIGHT_MONITOR) else { assert false; return }
+        assert back.x.to_i64() == x.to_i64()
+    }
+}
+
+test "a monitor left of the primary keeps negative coordinates" {
+    let left = Rect { left: -1920, top: -200, right: 0, bottom: 880 }
+    let p = image_to_desktop(0, 0, Size { w: 1920, h: 1080 }, left)
+    assert p == .Some(Point { x: -1920, y: -200 })
+}
+
+test "absolute input coordinates resolve to the intended pixel" {
+    for x in 0..6880 {
+        let a: i64 = absolute(x.to_i32(), 0, 6880).to_i64()
+        assert a * 6880 / 65536 == x.to_i64()
+        assert a <= 65535
+    }
+}
+
+test "patches are cut at the edge of the view" {
+    let r = patch_around(Point { x: 3440, y: 0 }, 24, RIGHT_MONITOR)
+    assert r == Rect { left: 3440, top: 0, right: 3464, bottom: 24 }
+}

@@ -1,0 +1,180 @@
+/// Hearing "Hey Blood Drive". Loudness decides when to check, and the speech model does the checking.
+namespace blood_talk
+
+priv const LEAD_SAMPLES: u64 = 6_400
+priv const FIRST_CHECK_MS: u64 = 1_400
+priv const SECOND_CHECK_MS: u64 = 2_400
+priv const SENTENCE_GAP_MS: u64 = 500
+priv const LONGEST_NOISE_MS: u64 = 15_000
+priv const QUIETEST: f32 = 0.006
+
+/// What the setup learned about how this person says the phrase. It holds no sound.
+pub struct Habit {
+    /// Other ways the recognizer writes the phrase for this person, as plain letters.
+    pub heard: Vec<str> = []
+    /// Their quietest usual loudness, or 0 before the setup.
+    pub level: f32 = 0.0
+}
+
+pub const LESSONS: u64 = 3
+
+/// Learns from one try. Returns false when it did not sound like the phrase.
+pub fn Habit.learn(mut h: Habit, text: str, level: f32) -> bool {
+    let all: str = letters(text)
+    let known: bool = after_wake(text, h) is .Some(rest) && letters(rest).is_empty()
+    if !known {
+        if all.len() < 8 || text.trim().split(" ").len() > 5 || distance(all, "heyblooddrive") > 6 { return false }
+        h.heard.push(all)
+    }
+    h.level = if h.level == 0.0 { level } else { std.num.min(h.level, level) }
+    true
+}
+
+/// Finds where speech begins. A long conversation costs one check per sentence.
+pub struct Waker {
+    pub sound: Vec<f32> = []
+    /// How loud this person usually is, or 0 when that is not known.
+    pub voice: f32 = 0.0
+    /// The average loudness of the current sentence so far.
+    pub level: f32 = 0.0
+    pub speaking: bool = false
+    /// The usual loudness of the room.
+    pub room: f32 = 0.004
+    pub heard: u64 = 0
+    pub quiet: u64 = 0
+    pub checks: u64 = 0
+    /// Whether the first check found only a greeting, so a second one is worth it.
+    pub unsure: bool = false
+}
+
+priv fn Waker.rest(mut w: Waker) {
+    w.speaking = false
+    w.heard = 0
+    w.quiet = 0
+    w.checks = 0
+    w.unsure = false
+    w.level = 0.0
+}
+
+/// How loud a sound must be to count as speech. A known voice makes distant talk count less.
+pub fn Waker.gate(w: Waker) -> f32 {
+    if w.voice == 0.0 { return std.num.max(QUIETEST, w.room * 2.5) }
+    let own: f32 = std.num.clamp(w.voice * 0.25, 0.003, 0.03)
+    std.num.max(own, std.num.min(w.room * 2.5, w.voice * 0.5))
+}
+
+/// Takes new sound and its loudness. Returns true when `sound` should be checked for the phrase.
+pub fn Waker.feed(mut w: Waker, new: Vec<f32>, level: f32) -> bool {
+    if new.is_empty() { return false }
+    let ms: u64 = new.len() / 16
+    for s in new { w.sound.push(s) }
+    let gate: f32 = w.gate()
+    if !w.speaking {
+        if level > gate { w.speaking = true } else {
+            w.room = w.room * 0.95 + level * 0.05
+            if w.sound.len() > LEAD_SAMPLES * 2 { w.sound = w.sound[w.sound.len() - LEAD_SAMPLES..].to_vec() }
+            return false
+        }
+    }
+    if level > gate { w.level = if w.level == 0.0 { level } else { w.level * 0.8 + level * 0.2 } }
+    w.heard += ms
+    w.quiet = if level < gate * 0.7 { w.quiet + ms } else { 0 }
+    let ended: bool = w.quiet >= SENTENCE_GAP_MS
+    if w.checks == 0 && (ended || w.heard >= FIRST_CHECK_MS) || w.checks == 1 && w.unsure && (ended || w.heard >= SECOND_CHECK_MS) {
+        w.checks += 1
+        return true
+    }
+    if ended { w.rest() } else if w.heard > LONGEST_NOISE_MS {
+        w.room = level
+        w.rest()
+    }
+    if w.checks > 0 && !w.unsure { w.sound.clear() }
+    false
+}
+
+priv fn letters(word: str) -> str {
+    let out: str = ""
+    for c in std.text.chars(std.text.ascii_lower_str(word)) {
+        if c >= 'a' && c <= 'z' { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// How many letters must change to turn `a` into `b`.
+pub fn distance(a: str, b: str) -> u64 {
+    let x: Vec<u8> = std.bytes.of_str(a)
+    let y: Vec<u8> = std.bytes.of_str(b)
+    let row: Vec<u64> = [j for j in 0..(y.len() + 1)]
+    for i in 0..x.len() {
+        let corner: u64 = row[0]
+        row[0] = i + 1
+        for j in 0..y.len() {
+            let swap: u64 = corner + (if x[i] == y[j] { 0 } else { 1 })
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(swap, std.num.min(row[j], corner) + 1)
+        }
+    }
+    row[y.len()]
+}
+
+priv fn one_of(all: [str], word: str) -> bool {
+    for a in all { if a == word { return true } }
+    false
+}
+
+pub fn greets(text: str) -> bool {
+    let first: str = letters(text.trim().split(" ")[0])
+    one_of(["hey", "hay", "hi", "he", "ok", "okay", "a"], first)
+}
+
+priv fn joined(words: [str]) -> str {
+    let rest: str = ""
+    for w in words {
+        if !rest.is_empty() { rest.push(" ") }
+        rest.push(w)
+    }
+    rest
+}
+
+/// What follows "Hey Blood Drive", or nothing when the text does not begin with it.
+pub fn after_wake(text: str, h: Habit) -> Option<str> {
+    let words: Vec<str> = text.trim().split(" ")
+    let start: str = ""
+    for i in 0..std.num.min(words.len(), 5) {
+        start.push(letters(words[i]))
+        for own in h.heard { if own == start { return .Some(joined(words[i + 1..])) } }
+    }
+    if !greets(text) { return .None }
+    let name: str = ""
+    for i in 1..std.num.min(words.len(), 4) {
+        name.push(letters(words[i]))
+        // This covers "Bla Drive" and "Flood Drive", but not "buddy, drive".
+        let room: u64 = if name.starts_with("bl") { 3 } else { 2 }
+        if name.len() >= 8 && distance(name, "blooddrive") <= room {
+            return .Some(joined(words[i + 1..]))
+        }
+    }
+    .None
+}
+
+/// Whether the person only wants Blood Drive to stop.
+pub fn only_stop(text: str) -> bool { one_of(["stop", "cancel", "nevermind", "stopit", "pleasestop"], letters(text)) }
+
+/// Runs a 16 kHz recording through the same steps as the microphone.
+pub fn wake_in(l: Listener, sound: Vec<f32>) -> (Option<str>, u64) needs { Speech, std.Unsafe } {
+    let w = Waker {}
+    let checks: u64 = 0
+    let at: u64 = 0
+    while at + 800 <= sound.len() {
+        let block: Vec<f32> = sound[at..at + 800].to_vec()
+        at += 800
+        let power: f32 = 0.0
+        for s in block { power += s * s }
+        if !w.feed(block, (power / 800.0).sqrt()) { continue }
+        checks += 1
+        let text: str = l.hear(w.sound)
+        if after_wake(text, Habit {}) is .Some(_) { return (.Some(text), checks) }
+        w.unsure = greets(text)
+    }
+    (.None, checks)
+}

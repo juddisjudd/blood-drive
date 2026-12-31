@@ -1,0 +1,129 @@
+namespace blood_talk
+
+test "the wake phrase is found and removed" {
+    assert after_wake("Hey Blood Drive, open my notes", Habit {}) == .Some("open my notes")
+    assert after_wake("Hey blood drive. What is on my screen", Habit {}) == .Some("What is on my screen")
+    assert after_wake("Hey Bla Drive", Habit {}) == .Some("")
+    assert after_wake("Hey, Blooddrive stop", Habit {}) == .Some("stop")
+}
+
+test "similar sentences do not wake it" {
+    for text in ["The blood drive is on Tuesday", "Hey buddy, drive safe", "Hey, did you drive here", "Hey", "", "Blood drive", "I said hey blood drive", "Hey bud drive on"] {
+        assert after_wake(text, Habit {}) is .None
+    }
+}
+
+priv fn block(level: f32) -> Vec<f32> { Vec.filled(800, level) }
+
+test "silence is never checked and speech is checked once" {
+    let w = Waker {}
+    for _ in 0..400 { assert !w.feed(block(0.001), 0.001) }
+    assert w.sound.len() <= 13_600
+    let checks: u64 = 0
+    for _ in 0..200 {
+        if w.feed(block(0.2), 0.2) { checks += 1 }
+    }
+    assert checks == 1
+    assert w.sound.len() <= 13_600
+}
+
+test "a short sentence is checked at its end with its beginning" {
+    let w = Waker {}
+    for _ in 0..20 { let _ = w.feed(block(0.001), 0.001) }
+    for _ in 0..12 { assert !w.feed(block(0.1), 0.1) }
+    let checked: bool = false
+    for _ in 0..12 {
+        if w.feed(block(0.001), 0.001) { checked = true; break }
+    }
+    assert checked && w.sound.len() >= 12 * 800 + 6_400
+}
+
+test "a steady fan becomes the room's own loudness" {
+    let w = Waker {}
+    let checks: u64 = 0
+    for _ in 0..1_200 {
+        if w.feed(block(0.05), 0.05) { checks += 1 }
+    }
+    assert checks <= 2
+}
+
+test "waking shows a hidden bar, and it hides again later" {
+    let b = Bar { phase: .Idle, ears_ready: true, tray_ready: true, hidden: true }
+    let out: Vec<Wish> = []
+    b.learn(.Woke, mut out)
+    assert !b.hidden && b.phase == .Listening
+    for w in out { assert !(w is .Hear { .. }) }
+    b.learn(.Heard { text: "what time is it" }, mut out)
+    b.learn(.Reply { text: "Noon." }, mut out)
+    b.learn(.Done, mut out)
+    b.now = 1_000
+    let _ = b.settle()
+    b.now = 5_000
+    let _ = b.settle()
+    assert !b.hidden
+    b.now = 60_000
+    let _ = b.settle()
+    assert b.hidden
+}
+
+test "a slip of the key leaves a hidden bar hidden" {
+    let b = Bar { phase: .Idle, ears_ready: true, tray_ready: true, hidden: true }
+    let out: Vec<Wish> = []
+    b.start_listening(false, mut out)
+    b.drop_listening(mut out)
+    assert b.hidden
+}
+
+test "saying stop asks nothing" {
+    let b = Bar { phase: .Listening, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.learn(.Heard { text: "Stop." }, mut out)
+    assert b.phase == .Idle && b.reply == "Stopped."
+    for w in out { assert !(w is .Ask { .. }) }
+}
+
+test "the setup learns another spelling but not another phrase" {
+    let h = Habit {}
+    assert h.learn("Hey Blood Drive.", 0.1) && h.heard.is_empty()
+    assert h.learn("Hey Brad Drive", 0.04) && h.heard == ["heybraddrive"]
+    assert !h.learn("What is the weather like", 0.1)
+    assert !h.learn("Hello", 0.1)
+    assert !h.learn("", 0.1)
+    assert h.level == 0.04
+    assert after_wake("Hey Brad drive, open my notes", h) == .Some("open my notes")
+    assert after_wake("Hey Brad drive, open my notes", Habit {}) is .None
+}
+
+test "talking or hiding during the setup cannot leave it stuck" {
+    let b = Bar { phase: .Idle, ears_ready: true, tray_ready: true }
+    let out: Vec<Wish> = []
+    b.change(.Wake, mut out)
+    b.start_listening(false, mut out)
+    assert b.phase == .Idle
+    b.hide(mut out)
+    assert b.hidden && b.panel.lesson is .None && out[out.len() - 1] is .UseWake
+}
+
+test "a known voice ignores much quieter talk" {
+    let w = Waker { voice: 0.1 }
+    assert !w.feed(block(0.02), 0.02)
+    assert !w.speaking
+    let _ = w.feed(block(0.05), 0.05)
+    assert w.speaking
+}
+
+test "turning the wake phrase on starts the setup once" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.change(.Wake, mut out)
+    assert b.settings.wake && b.panel.lesson is .Some(_)
+    b.learn(.Lesson { habit: Habit { heard: ["heybraddrive"], level: 0.1 }, done: 1, heard: "" }, mut out)
+    assert b.settings.habit.level == 0.0
+    b.learn(.Lesson { habit: Habit { heard: ["heybraddrive"], level: 0.1 }, done: LESSONS, heard: "" }, mut out)
+    assert b.panel.lesson is .None && b.settings.habit.heard.len() == 1
+    let back: Settings = read_settings(b.settings.to_text())
+    assert back.habit.heard == ["heybraddrive"] && back.habit.level > 0.09
+    b.change(.Wake, mut out)
+    b.change(.Wake, mut out)
+    assert b.settings.wake && b.panel.lesson is .None
+}

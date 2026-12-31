@@ -1,0 +1,76 @@
+namespace blood_talk
+
+priv fn talking(assistant: Assistant) -> Acp { Acp { assistant, driver: "C:\\x\\blood-drive.exe", folder: "C:\\w", model: "", session: "s1", ready: true } }
+
+priv fn heard(mut a: Acp, line: str) -> (Vec<str>, Vec<News>) {
+    let out: Vec<str> = []
+    let news: Vec<News> = []
+    a.hear(line, mut out, mut news)
+    (move out, move news)
+}
+
+test "a question waits until the session is ready" {
+    let a = Acp { assistant: .OpenCode, driver: "d", folder: "f", model: "m2" }
+    let out: Vec<str> = []
+    a.ask("hello \"you\"", mut out)
+    assert out.is_empty()
+    let (made, _) = heard(mut a, "{\"id\":1,\"result\":{}}")
+    assert made.len() == 1 && made[0].contains("session/new")
+    let (sent, news) = heard(mut a, "{\"id\":2,\"result\":{\"sessionId\":\"s\",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"m1\",\"options\":[{\"value\":\"m1\",\"name\":\"One\"},{\"name\":\"More\",\"options\":[{\"value\":\"m2\",\"name\":\"Two\"}]}]}]}}")
+    assert sent.len() == 2
+    assert sent[0].contains("set_config_option") && sent[0].contains("\"m2\"")
+    assert sent[1].contains("hello \\\"you\\\"")
+    assert news[0] is .Models { models, current, .. } && models.len() == 2 && models[1].name == "Two" && current == "m2"
+}
+
+test "a second question waits for the first answer" {
+    let a: Acp = talking(.OpenCode)
+    let out: Vec<str> = []
+    a.ask("one", mut out)
+    a.ask("two", mut out)
+    assert out.len() == 1
+    let (sent, news) = heard(mut a, "{\"id\":10,\"result\":{\"stopReason\":\"cancelled\"}}")
+    assert news[0] is .Done
+    assert sent.len() == 1 && sent[0].contains("two")
+}
+
+test "only blood drive's tools are allowed" {
+    let a: Acp = talking(.Antigravity)
+    let options: str = "\"options\":[{\"optionId\":\"yes\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"kind\":\"reject_once\"}]"
+    let (ours, _) = heard(mut a, "{\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"name\":\"call_mcp_tool\",\"rawInput\":{\"ServerName\":\"blood-drive\"}},$options}}")
+    assert ours[0].contains("\"yes\"") && ours[0].contains("\"id\":7")
+    let (other, _) = heard(mut a, "{\"id\":\"q\",\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"name\":\"call_mcp_tool\",\"rawInput\":{\"ServerName\":\"mail\"}},$options}}")
+    assert other[0].contains("\"no\"") && other[0].contains("\"id\":\"q\"")
+    let (shell, _) = heard(mut a, "{\"id\":8,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"name\":\"run_command\",\"rawInput\":{}},$options}}")
+    assert shell[0].contains("\"no\"")
+    let (none, _) = heard(mut a, "{\"id\":9,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"name\":\"run_command\"},\"options\":[]}}")
+    assert none[0].contains("cancelled")
+}
+
+priv fn read_call(path: str) -> str {
+    "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"name\":\"read_file\",\"rawInput\":{\"Path\":${std.json.encode(path)}}}}}"
+}
+
+test "antigravity is stopped when it reads a file" {
+    let a: Acp = talking(.Antigravity)
+    let (sent, news) = heard(mut a, read_call("C:/Users/me/notes.txt"))
+    assert sent[0].contains("session/cancel")
+    assert news[0] is .Stray { .. }
+    let (sneaky, _) = heard(mut a, read_call("C:/Users/me/.gemini/antigravity-cli/mcp/blood-drive/../../../../notes.txt"))
+    assert sneaky.len() == 1
+    let (manual, quiet) = heard(mut a, read_call("C:\\Users\\me\\.gemini\\antigravity-cli\\mcp\\blood-drive\\look.json"))
+    assert manual.is_empty() && quiet.is_empty()
+}
+
+test "a failed start says how to sign in" {
+    let a = Acp { assistant: .Antigravity, driver: "d", folder: "f", model: "" }
+    let (_, news) = heard(mut a, "{\"id\":2,\"error\":{\"message\":\"Authentication required\"}}")
+    assert news[0] is .Trouble { why } && why.contains("agy") && why.contains("Authentication required")
+}
+
+test "opencode starts with every other tool off" {
+    let v: std.json.Value = std.json.Value.parse(opencode_config())?
+    assert word(dig(v, "permission"), "*") == "deny"
+    assert word(dig(v, "permission"), "blood-drive_*") == "allow"
+    assert word(dig(dig(dig(v, "agent"), "build"), "permission"), "*") == "deny"
+}

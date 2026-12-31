@@ -1,0 +1,262 @@
+/// What shows on screen: the drop at the top, and a dark bubble under it when there is something to say.
+namespace blood_talk
+
+/// A window cannot change whether it takes clicks, so the ones that let clicks through are separate.
+@derive(Copy, Eq, Show)
+pub enum Pane { Drop, Bubble, GhostDrop, GhostBubble, Typing, Settings }
+
+pub const TITLE: str = "Blood Drive drop"
+pub const SETTINGS_TITLE: str = "Blood Drive settings"
+priv const LOGO: f32 = 38.0
+priv const TYPING_W: f32 = 400.0
+priv const TYPING_H: f32 = 48.0
+priv const SIDE: f32 = 16.0
+priv const WORDS_W: f32 = 340.0
+priv const NARROWEST: f32 = 44.0
+priv const SIZE: f32 = 15.0
+priv const SMALL: f32 = 12.5
+priv const LINE: f32 = 21.0
+priv const MOST_LINES: u64 = 10
+/// A bubble that lets clicks through cannot scroll, so it grows instead.
+priv const MOST_GHOST_LINES: u64 = 28
+priv const HINT_KEY: str = "Right Ctrl"
+
+priv fn among(c: std.text.Char, all: str) -> bool {
+    for a in std.text.chars(all) { if a == c { return true } }
+    false
+}
+
+/// A close, slightly wide guess, because the window needs its size before the text is drawn.
+priv fn letter(c: std.text.Char) -> f32 {
+    if c == ' ' { return 0.3 }
+    if among(c, "ijl.,:;'|!I") { return 0.31 }
+    if among(c, "frt()[]-\"/") { return 0.42 }
+    if among(c, "mwMW@%") { return 0.92 }
+    if c >= 'A' && c <= 'Z' { return 0.73 }
+    if c > '\u{2E80}' { return 1.05 }
+    0.62
+}
+
+pub fn width_of(text: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in std.text.chars(text) { w += letter(c) }
+    w * size
+}
+
+/// How many lines `text` needs, and how wide the longest one is.
+pub fn wrapped(text: str, size: f32, most: f32) -> (u64, f32) {
+    let lines: u64 = 0
+    let widest: f32 = 0.0
+    for part in text.split("\n") {
+        lines += 1
+        let at: f32 = 0.0
+        for word in part.split(" ") {
+            let w: f32 = width_of(word, size)
+            let gap: f32 = if at == 0.0 { 0.0 } else { 0.3 * size }
+            if at > 0.0 && at + gap + w > most {
+                lines += 1
+                at = w
+            } else { at += gap + w }
+            while at > most {
+                lines += 1
+                at -= most
+                widest = most
+            }
+            widest = std.num.max(widest, at)
+        }
+    }
+    (lines, widest)
+}
+
+/// Cuts `text` to one line of at most `most` points.
+pub fn fitted(text: str, size: f32, most: f32) -> str {
+    let out: str = ""
+    let w: f32 = 0.0
+    for c in std.text.chars(text) {
+        w += letter(c) * size
+        if w > most - size { return "${out.trim()}…" }
+        if c == '\n' { out.push(" ") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// Whether there is anything to say. At rest only the drop shows.
+pub fn Bar.speaking_up(b: Bar) -> bool {
+    if b.hidden || b.typing { return false }
+    if !b.trouble.is_empty() { return true }
+    match b.phase {
+        .Loading => false,
+        .Idle => !b.reply.is_empty() || b.hinting(),
+        _ => true,
+    }
+}
+
+priv fn Bar.hint(b: Bar) -> str { if b.settings.wake { "Say \"Hey Blood Drive\" or hold" } else { "To talk, hold" } }
+
+priv fn Bar.most_lines(b: Bar) -> u64 { if b.through() { MOST_GHOST_LINES } else { MOST_LINES } }
+
+pub fn Bar.bubble(b: Bar) -> ui.Size {
+    if b.inviting() {
+        return ui.Size { w: width_of(b.hint(), SIZE) + 8.0 + width_of(HINT_KEY, SMALL) + 18.0 + SIDE * 2.0, h: NARROWEST }
+    }
+    let (lines, wide) = wrapped(b.headline(), SIZE, WORDS_W)
+    let above: str = b.above()
+    let w: f32 = std.num.max(wide, std.num.min(width_of(above, SMALL), WORDS_W))
+    let h: f32 = std.num.clamp(lines, 1, b.most_lines()).to_f32() * LINE + (if above.is_empty() { 0.0 } else { 19.0 }) + 22.0
+    ui.Size { w: std.f32.ceil(w + SIDE * 2.0 + 4.0), h: std.num.max(h, NARROWEST) }
+}
+
+pub fn bar_windows(b: Bar, floor: Floor, mut sh: ui.app.Shell<Pane, Msg>) {
+    let motion: ui.MotionPref = if b.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+    let through: bool = b.through()
+    sh.window_with(if through { Pane.GhostDrop } else { Pane.Drop }, TITLE, ui.app.WindowSpec {
+        kind: .OverlayHud {
+            size: ui.Size { w: DROP, h: DROP }, origin: .Some(ui.app.Point.new(floor.x - DROP / 2.0, floor.y - DROP / 2.0)),
+            ignores_mouse: through, visible: !b.hidden,
+        },
+        motion, screen_share_private: b.private,
+    })
+    let size: ui.Size = b.bubble()
+    sh.window_with(if through { Pane.GhostBubble } else { Pane.Bubble }, "Blood Drive message", ui.app.WindowSpec {
+        kind: .OverlayHud { size, origin: .Some(floor.beside(size)), ignores_mouse: through, visible: b.speaking_up() },
+        motion, screen_share_private: b.private,
+    })
+    if b.typing {
+        let field = ui.Size { w: TYPING_W, h: TYPING_H }
+        sh.window_with(.Typing, "Blood Drive typing", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: field, origin: .Some(floor.beside(field)), focus: ui.PanelFocus.Activating },
+            motion, screen_share_private: b.private,
+        })
+    }
+    if b.panel.open {
+        let room: f32 = floor.bottom - floor.top
+        let tall: f32 = std.num.min(PANEL_H, room - 60.0)
+        sh.window_with(.Settings, SETTINGS_TITLE, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: PANEL_W, h: tall }, min: .Some(ui.Size { w: PANEL_W, h: 420.0 }),
+                initial_origin: .Some(ui.app.Point.new((floor.left + floor.right - PANEL_W) / 2.0, floor.top + (room - tall) / 2.0)),
+            },
+            motion,
+        })
+        sh.on_close(.Panel { change: .Close })
+    }
+}
+
+pub fn bar_draw(p: Pane, b: Bar, mut v: ui.View<Msg>) {
+    match p {
+        .Settings => draw_panel(b, mut v),
+        .Drop | .GhostDrop => draw_drop(b, mut v),
+        .Bubble | .GhostBubble => draw_bubble(b, mut v),
+        .Typing => draw_field(b, mut v),
+    }
+}
+
+/// How far the logo's wheel is turned: it follows the voice, and it steers while the assistant works.
+pub fn Bar.steering(b: Bar) -> f32 {
+    if b.reduced { return 0.0 }
+    if b.phase is .Listening { return b.level * 50.0 * std.f32.sin(b.now.to_f32() / 260.0) }
+    if !b.busy() { return 0.0 }
+    let t: f32 = (b.now % 2_800).to_f32() / 2_800.0 * std.f32.TAU
+    34.0 * std.f32.sin(t) + 14.0 * std.f32.sin(t * 2.0)
+}
+
+priv fn draw_drop(b: Bar, mut v: ui.View<Msg>) {
+    let side = ui.Sizing.Fixed { pt: DROP }
+    v.stack("drop", ui.Box { w: side, h: side }) { mut v =>
+        let id = v.scope_id().child("press")
+        let face = v.style(ui.Style {
+            radius: DROP / 2.0, focus_for: id, bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(ui.Color.from_rgb(0x101012, 0.55)), pressed_bg: .Some(ui.Color.from_rgb(0x101012, 0.8)),
+        })
+        v.button_box("press", "", side, side, face, .Press)
+        v.describe_label(if b.phase is .Listening { "Send" } else if b.busy() { "Stop" } else { "Talk" })
+        v.on_right_click(.Menu)
+        if b.phase is .Listening {
+            v.canvas("voice", ui.Size { w: DROP, h: DROP }) { mut c, _t =>
+                let r: f32 = 21.0 + 6.0 * b.level
+                c.arc(ui.canvas.Pt.new(DROP / 2.0, DROP / 2.0), r / 2.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: r, ink: blood_paint.ground() })
+                c.arc(ui.canvas.Pt.new(DROP / 2.0, DROP / 2.0), r, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.0, ink: blood_paint.crimson() })
+            }
+            v.decorative()
+        }
+        let size: f32 = if b.phase is .Listening { 30.0 } else { LOGO }
+        let mark = v.style(ui.Style { pad: ui.Insets.all((DROP - size) / 2.0), opacity: if b.phase is .Loading { 0.45 } else { 1.0 } })
+        v.col("mark", ui.Box { style: mark, w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            blood_paint.logo(mut v, "logo", size, b.steering())
+        }
+    }
+}
+
+priv fn draw_bubble(b: Bar, mut v: ui.View<Msg>) {
+    v.stack("bubble", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let id = v.scope_id().child("press")
+        let edge: ui.Style = ui.Style { bg: .Some(blood_paint.ground()), hover_bg: .Some(blood_paint.ground()), radius: 18.0, border_w: 1.0, border: .Some(blood_paint.rim()), focus_for: id }
+        v.button_box("press", "", .Fill, .Fill, v.style(edge), .Dismiss)
+        v.describe_label("Dismiss")
+        v.on_right_click(.Menu)
+        let inside = v.style(ui.Style { pad: ui.Insets.xy(SIDE, 10.0) })
+        v.col("inside", ui.Box { style: inside, w: .Fill, h: .Fill, justify: .Center }) { mut v => draw_words(b, mut v) }
+    }
+}
+
+priv fn draw_words(b: Bar, mut v: ui.View<Msg>) {
+    let headline: str = b.headline()
+    let ink: ui.Color = if !b.trouble.is_empty() { blood_paint.amber() } else if b.waiting_words() { blood_paint.quiet() } else { blood_paint.bright() }
+    let words = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: SIZE, face: blood_paint.REGULAR, line_height: LINE } })
+    if b.inviting() {
+        v.row("invite", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            v.text("hold", b.hint(), words)
+            keycap(mut v, "key", HINT_KEY)
+        }
+        return
+    }
+    let above: str = b.above()
+    if !above.is_empty() {
+        v.text_box("above", fitted(above, SMALL, WORDS_W), .Fill, .Fixed { pt: 19.0 }, v.style(blood_paint.text(blood_paint.quiet(), SMALL, blood_paint.REGULAR)))
+    }
+    if wrapped(headline, SIZE, WORDS_W).0 > b.most_lines() {
+        v.scroll("long", ui.Box { w: .Fill, h: .Fixed { pt: b.most_lines().to_f32() * LINE } }) { mut v =>
+            v.text_box("headline", headline, .Fill, .Hug, words)
+        }
+    } else {
+        v.text_box("headline", headline, .Fill, .Hug, words)
+        v.describe_live_polite()
+    }
+}
+
+/// Whether the headline is a status, not words from the person or the assistant.
+priv fn Bar.waiting_words(b: Bar) -> bool {
+    match b.phase {
+        .Loading | .Idle => b.reply.is_empty(),
+        .Listening => b.question.is_empty(),
+        .Hearing => false,
+        .Thinking => !b.doing.is_empty() || b.reply.is_empty(),
+    }
+}
+
+priv fn keycap(mut v: ui.View<Msg>, key: str, name: str) {
+    let cap = v.style(ui.Style {
+        bg: .Some(blood_paint.lifted()), radius: 5.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x44444B, 1.0)), pad: ui.Insets.xy(8.0, 2.0),
+    })
+    v.row(key, ui.Box { style: cap, w: .Hug, h: .Hug }) { mut v =>
+        v.text("name", name, v.style(blood_paint.text(blood_paint.bright(), SMALL, blood_paint.MEDIUM)))
+    }
+}
+
+priv fn draw_field(b: Bar, mut v: ui.View<Msg>) {
+    let body = v.style(ui.Style { bg: .Some(blood_paint.ground()), radius: blood_paint.WINDOW_RADIUS, border_w: 1.0, border: .Some(blood_paint.rim()), pad: ui.Insets.all(2.0) })
+    v.col("typing", ui.Box { style: body, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Leave)
+        let box = v.style(ui.Style {
+            bg: .Some(blood_paint.ground()), color: .Some(blood_paint.bright()), radius: 6.0, pad: ui.Insets.xy(14.0, 11.0),
+            caret_ink: .Some(blood_paint.crimson()), font: ui.Font { size_pt: SIZE, face: blood_paint.REGULAR },
+        })
+        v.text_field("ask", "Ask Blood Drive…", b.field, ui.FieldSpec { h: .Fill, style: box }) { move change => .Edit { change } }
+        v.on_key(.Enter, ui.Mods {}, .Send)
+    }
+}
+
+pub fn field_id() -> ui.Id { ui.key("typing").child("ask") }
+
+pub fn one_line(text: str) -> str { fitted(text, SMALL, 400.0) }

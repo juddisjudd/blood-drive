@@ -1,0 +1,268 @@
+/// Finds new releases on GitHub and installs them when the person asks.
+namespace blood_talk
+
+pub const SUPPORT: str = "https://ko-fi.com/ohitsjudd"
+pub const RELEASES: str = "https://github.com/juddisjudd/blood-drive/releases"
+priv const LATEST: str = "https://api.github.com/repos/juddisjudd/blood-drive/releases/latest"
+priv const PACKAGE: str = "blood-drive-windows-x64.zip"
+priv const LARGEST: u64 = 300_000_000
+priv const FIRST_CHECK_NS: u64 = 10_000_000_000
+priv const NEXT_CHECK_NS: u64 = 43_200_000_000_000
+
+pub struct Release {
+    pub version: str
+    pub url: str
+    pub sha: str
+    pub size: u64
+}
+
+pub enum UpdateState {
+    Resting
+    Checking
+    Latest
+    Found { version: str }
+    Getting { done: u64, all: u64 }
+    Failed { why: str }
+}
+
+pub enum UpdateCue {
+    Check
+    Install
+    Auto { on: bool }
+    Quit
+}
+
+pub struct UpdatePlace {
+    /// The folder of the running program, or empty when this copy was built from source.
+    pub app: str
+    pub tools: str
+    /// A folder with `latest.json` and the package, for tests. Empty means GitHub.
+    pub shelf: str
+}
+
+/// Reads "1.2.3" or "v1.2.3" as numbers.
+pub fn version_parts(text: str) -> Option<[u64; 3]> {
+    let plain: str = if text.starts_with("v") { text[1..].clone() } else { text.clone() }
+    let parts: Vec<str> = plain.split(".")
+    if parts.len() != 3 { return .None }
+    let out: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        if parts[i].is_empty() || parts[i].len() > 6 { return .None }
+        for c in std.bytes.of_str(parts[i]) {
+            if c < 48 || c > 57 { return .None }
+            out[i] = out[i] * 10 + (c - 48).to_u64()
+        }
+    }
+    .Some(out)
+}
+
+pub fn newer(found: str, mine: str) -> bool {
+    if version_parts(found) is .Some(a) && version_parts(mine) is .Some(b) {
+        for i in 0..3 {
+            if a[i] != b[i] { return a[i] > b[i] }
+        }
+    }
+    false
+}
+
+/// Reads GitHub's answer. Only this project's own package with a checksum counts.
+pub fn read_release(text: str) -> Option<Release> {
+    let v: std.json.Value = match (try std.json.Value.parse(text)) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let tag: str = word(v, "tag_name")
+    if version_parts(tag) is .None { return .None }
+    let assets: std.json.Value = dig(v, "assets")
+    for i in 0..assets.len() {
+        let a: std.json.Value = match assets.at_view(i) {
+            .Some(a) => a.to_owned(),
+            .None => return .None,
+        }
+        if word(a, "name") != PACKAGE { continue }
+        let digest: str = word(a, "digest")
+        let url: str = word(a, "browser_download_url")
+        let size: i64 = dig(a, "size").as_i64() ?? 0
+        if !digest.starts_with("sha256:") || digest.len() != 71 || url != "$RELEASES/download/$tag/$PACKAGE" { return .None }
+        if size <= 0 || size.to_u64() > LARGEST { return .None }
+        return .Some(Release { version: if tag.starts_with("v") { tag[1..].clone() } else { tag }, url, sha: digest[7..].clone(), size: size.to_u64() })
+    }
+    .None
+}
+
+/// The files in a package listing, with Windows separators. Nothing when a name could leave the folder.
+pub fn package_files(listing: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for raw in listing.replace("\r", "").split("\n") {
+        if raw.is_empty() { continue }
+        let name: str = raw.replace("/", "\\")
+        if name.starts_with("\\") || name.contains(":") || name.contains("..") { return .None }
+        if !name.ends_with("\\") { out.push(name) }
+    }
+    if out.len() == 0 || out.len() > 200 { .None } else { .Some(out) }
+}
+
+priv fn UpdatePlace.run(p: UpdatePlace, program: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let c: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    let out: Option<std.sys.Output> = try std.sys.Process.run(c)
+    out
+}
+
+priv fn UpdatePlace.look(p: UpdatePlace) -> Option<Release> needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    let text: str = ""
+    if p.shelf.is_empty() {
+        let out: Option<std.sys.Output> = p.run("${p.tools}\\curl.exe", ["-sSL", "--max-time", "30", "--proto", "=https", "-H", "Accept: application/vnd.github+json", LATEST.clone()])
+        match out {
+            .Some(o) => text = o.stdout.clone(),
+            .None => fail Failed { why: "The check failed. Check your connection" },
+        }
+    } else {
+        let read: Option<str> = try std.sys.Fs.read_text("${p.shelf}\\latest.json")
+        text = read ?? ""
+    }
+    if text.trim().is_empty() { fail Failed { why: "The check failed. Check your connection" } }
+    match read_release(text) {
+        .Some(r) => .Some(r),
+        .None => if text.contains("\"Not Found\"") { .None } else { fail Failed { why: "GitHub gave no usable release. Try again later" } },
+    }
+}
+
+/// Waits for cues and checks twice a day while `auto` is on.
+pub fn run_update(cues: std.sync.Channel<UpdateCue>, news: std.sync.Channel<News>, p: UpdatePlace, auto: bool) needs { std.sys.Process, std.sys.Fs } {
+    if !p.app.is_empty() { sweep(p.app) }
+    let checks: bool = auto
+    let wait: u64 = FIRST_CHECK_NS
+    let ready: Option<Release> = .None
+    loop {
+        let quietly: bool = false
+        match cues.recv_timeout(wait) {
+            .Ok(cue) => match cue {
+                .Quit => return,
+                .Auto { on } => {
+                    checks = on
+                    continue
+                }
+                .Install => {
+                    if ready is .Some(r) {
+                        try {
+                            if !p.install(r, cues, news)? { return }
+                        } catch {
+                            Failed { why } => { let _ = news.try_send(.Update { state: .Failed { why } }) }
+                            std.sys.IoError { .. } => { let _ = news.try_send(.Update { state: .Failed { why: "A file is in use or protected" } }) }
+                        }
+                    }
+                    continue
+                }
+                .Check => (),
+            },
+            .Err(e) => {
+                if e is .Closed { return }
+                wait = NEXT_CHECK_NS
+                if !checks { continue }
+                quietly = true
+            }
+        }
+        if !quietly { let _ = news.try_send(.Update { state: .Checking }) }
+        try {
+            let found: Option<Release> = p.look()?
+            ready = .None
+            let state: UpdateState = .Latest
+            if found is .Some(r) && newer(r.version, blood_paint.VERSION) {
+                state = .Found { version: r.version.clone() }
+                ready = .Some(r)
+            }
+            let _ = news.try_send(.Update { state })
+        } catch {
+            Failed { why } => if !quietly { let _ = news.try_send(.Update { state: .Failed { why } }) }
+        }
+    }
+}
+
+/// Downloads, checks and swaps in a release. Returns false when the program should close.
+priv fn UpdatePlace.install(p: UpdatePlace, r: Release, cues: std.sync.Channel<UpdateCue>, news: std.sync.Channel<News>) -> bool
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let desk: str = "${p.app}\\.update"
+    let fresh: str = "$desk\\new"
+    let zip: str = "$desk\\package.zip"
+    let _ = try std.sys.Fs.remove_tree(fresh)
+    std.sys.Fs.make_dir_all(fresh)?
+    if p.shelf.is_empty() {
+        let c: std.sys.Command = std.sys.command("${p.tools}\\curl.exe")
+        for a in ["-fsSL", "--retry", "3", "--proto", "=https", "--max-filesize", "$LARGEST", "-o", zip.clone(), r.url.clone()] { std.sys.arg(mut c, a) }
+        let child: std.sys.IoChild = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+        defer child.abort()
+        let code: Option<std.sys.Exit> = .None
+        while code is .None {
+            code = child.wait_within(100_000_000)?
+            let size: u64 = match (try std.sys.Fs.stat(zip)) {
+                .Ok(s) => s.len,
+                .Err(_) => 0,
+            }
+            let _ = news.try_send(.Update { state: .Getting { done: size, all: r.size } })
+            if cues.try_recv() is .Ok(cue) && cue is .Quit { return false }
+        }
+    } else { std.sys.Fs.write_atomic(zip, std.sys.Fs.read("${p.shelf}\\$PACKAGE")?.view_of())? }
+    if !(std.sys.Fs.exists(zip)?) { fail Failed { why: "The download failed. Check your connection" } }
+    if sha_of(std.sys.Fs.read(zip)?.view_of()) != r.sha {
+        std.sys.Fs.remove(zip)?
+        fail Failed { why: "The download was damaged. Try again" }
+    }
+    let tar: str = "${p.tools}\\tar.exe"
+    let listing: Option<std.sys.Output> = p.run(tar, ["-tf", zip.clone()])
+    let text: str = match listing {
+        .Some(o) => o.stdout.clone(),
+        .None => "",
+    }
+    let files: Vec<str> = package_files(text) ?? []
+    if files.is_empty() { fail Failed { why: "The package could not be read" } }
+    let _ = p.run(tar, ["-xf", zip.clone(), "-C", fresh.clone()])
+    // A new program that cannot even start must not replace this one.
+    let said: str = match p.run("$fresh\\blood-drive-talk.exe", ["version"]) {
+        .Some(o) => o.stdout.clone(),
+        .None => "",
+    }
+    if said.trim() != r.version { fail Failed { why: "The new version does not start on this PC" } }
+    swap(p.app, files)?
+    let _ = try std.sys.Fs.remove(zip)
+    let _ = news.try_send(.Updated)
+    false
+}
+
+/// Puts the new files in place. Windows cannot delete a running program, but it can move it away. Undoes everything if one file fails.
+pub fn swap(app: str, files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old: str = "$app\\.update\\old"
+    let n: u64 = 0
+    while (std.sys.Fs.exists("$old$n") ?? true) && n < 20 { n += 1 }
+    old.push("$n")
+    let moved: Vec<str> = []
+    let placed: Vec<str> = []
+    try {
+        for f in files {
+            let from: str = "$app\\.update\\new\\$f"
+            let to: str = "$app\\$f"
+            if std.sys.Fs.exists(to)? {
+                if std.sys.Fs.read(to)? == std.sys.Fs.read(from)? { continue }
+                std.sys.Fs.make_dir_all(folder_of("$old\\$f"))?
+                std.sys.Fs.rename(to, "$old\\$f")?
+                moved.push(f.clone())
+            } else { std.sys.Fs.make_dir_all(folder_of(to))? }
+            std.sys.Fs.rename(from, to)?
+            placed.push(f.clone())
+        }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            for f in placed { let _ = try std.sys.Fs.remove("$app\\$f") }
+            for f in moved { let _ = try std.sys.Fs.rename("$old\\$f", "$app\\$f") }
+            fail std.sys.io(kind, path)
+        }
+    }
+}
+
+priv fn folder_of(path: str) -> str { path[0..(path.rfind("\\") ?? 0)].clone() }
+
+/// Removes what an earlier update left. A copy that is still running stays until next time.
+priv fn sweep(app: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("$app\\.update") ?? false) { return }
+    let _ = try std.sys.Fs.remove_tree("$app\\.update")
+}

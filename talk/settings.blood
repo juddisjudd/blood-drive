@@ -1,0 +1,112 @@
+namespace blood_talk
+
+@derive(Copy, Eq, Show)
+pub enum Assistant { Claude, Antigravity, OpenCode }
+
+pub fn assistants() -> [Assistant; 3] { [.Claude, .Antigravity, .OpenCode] }
+
+pub fn Assistant.name(a: Assistant) -> str {
+    match a {
+        .Claude => "Claude",
+        .Antigravity => "Antigravity",
+        .OpenCode => "OpenCode",
+    }
+}
+
+pub fn Assistant.program(a: Assistant) -> str {
+    match a {
+        .Claude => "claude",
+        .Antigravity => "agy",
+        .OpenCode => "opencode",
+    }
+}
+
+/// One line for the settings window about where requests go and what the assistant may do.
+pub fn Assistant.note(a: Assistant) -> str {
+    match a {
+        .Claude => "Your requests and pictures of your screen go to Anthropic.",
+        .Antigravity => "Your requests and pictures of your screen go to Google. Antigravity can also read files on this PC. Blood Drive stops it when it tries.",
+        .OpenCode => "Your requests and pictures of your screen go to the model's provider.",
+    }
+}
+
+pub struct Settings {
+    pub assistant: Assistant = .Claude
+    /// The chosen model of each assistant, in the order of `assistants`. Empty means its default.
+    pub models: Vec<str> = ["sonnet", "", ""]
+    pub aloud: bool = true
+    pub natural: bool = false
+    pub speaker: str = "Harper"
+    /// -1 is slower, 1 is faster.
+    pub pace: i64 = 0
+    /// Whether "Hey Blood Drive" starts listening. The microphone then stays open.
+    pub wake: bool = false
+    pub habit: Habit = Habit {}
+    /// Whether to ask GitHub for a new release twice a day.
+    pub updates: bool = true
+    /// Where the person dragged the drop.
+    pub spot: Option<Dot> = .None
+    /// Whether clicks pass through the drop to the app behind it.
+    pub through: bool = false
+}
+
+pub fn Settings.model(s: Settings) -> str { s.models[s.assistant.index()].clone() }
+
+pub fn Assistant.index(a: Assistant) -> u64 {
+    match a {
+        .Claude => 0,
+        .Antigravity => 1,
+        .OpenCode => 2,
+    }
+}
+
+pub fn Settings.to_text(s: Settings) -> str {
+    let heard: str = ""
+    for h in s.habit.heard {
+        if !heard.is_empty() { heard.push(", ") }
+        heard.push(std.json.encode(h))
+    }
+    let spot: str = if s.spot is .Some(d) { "\"drop_x\": ${d.x},\n  \"drop_y\": ${d.y},\n  " } else { "" }
+    let models: str = ""
+    for m in s.models {
+        if !models.is_empty() { models.push(", ") }
+        models.push(std.json.encode(m))
+    }
+    "{\n  \"assistant\": ${std.json.encode(s.assistant.name())},\n  \"models\": [$models],\n  \"aloud\": ${s.aloud},\n  \"natural\": ${s.natural},\n  \"speaker\": ${std.json.encode(s.speaker)},\n  \"pace\": ${s.pace},\n  $spot\"through\": ${s.through},\n  \"updates\": ${s.updates},\n  \"wake\": ${s.wake},\n  \"wake_spellings\": [$heard],\n  \"wake_level\": ${(s.habit.level * 100_000.0).to_i64()}\n}\n"
+}
+
+/// Reads saved settings. Anything missing or wrong keeps its default.
+pub fn read_settings(text: str) -> Settings {
+    let s = Settings {}
+    let v: std.json.Value = match (try std.json.Value.parse(text)) {
+        .Ok(v) => v,
+        .Err(_) => return s,
+    }
+    for a in assistants() {
+        if a.name() == word(v, "assistant") { s.assistant = a }
+    }
+    let models: std.json.Value = dig(v, "models")
+    if models.len() == 3 {
+        for i in 0..3 {
+            if models.at_view(i) is .Some(m) && m.as_str() is .Some(name) { s.models[i] = name }
+        }
+    }
+    s.aloud = dig(v, "aloud").as_bool() ?? s.aloud
+    let heard: std.json.Value = dig(v, "wake_spellings")
+    for i in 0..std.num.min(heard.len(), LESSONS) {
+        if heard.at_view(i) is .Some(h) && h.as_str() is .Some(text) && text.len() >= 8 { s.habit.heard.push(text) }
+    }
+    s.habit.level = std.num.clamp(dig(v, "wake_level").as_i64() ?? 0, 0, 100_000).to_f32() / 100_000.0
+    s.updates = dig(v, "updates").as_bool() ?? s.updates
+    s.through = dig(v, "through").as_bool() ?? s.through
+    if dig(v, "drop_x").as_i64() is .Some(x) && dig(v, "drop_y").as_i64() is .Some(y) {
+        s.spot = .Some(Dot { x: std.num.clamp(x, -100_000, 100_000).to_i32(), y: std.num.clamp(y, -100_000, 100_000).to_i32() })
+    }
+    s.wake = dig(v, "wake").as_bool() ?? s.wake
+    s.natural = dig(v, "natural").as_bool() ?? s.natural
+    for p in speakers() {
+        if p.name == word(v, "speaker") { s.speaker = p.name.clone() }
+    }
+    s.pace = std.num.clamp(dig(v, "pace").as_i64() ?? 0, -1, 1)
+    s
+}

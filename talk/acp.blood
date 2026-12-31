@@ -1,0 +1,167 @@
+namespace blood_talk
+
+pub struct ModelName {
+    pub id: str
+    pub name: str
+}
+
+/// A conversation over the Agent Client Protocol, which Antigravity and OpenCode speak.
+pub struct Acp {
+    pub assistant: Assistant
+    pub driver: str
+    pub folder: str
+    pub model: str
+    pub session: str = ""
+    pub ready: bool = false
+    pub busy: bool = false
+    pub waiting: Vec<str> = []
+}
+
+priv const HELLO: u64 = 1
+priv const NEW_SESSION: u64 = 2
+priv const SET_MODEL: u64 = 3
+priv const SET_EFFORT: u64 = 4
+priv const PROMPT_ID: u64 = 10
+
+priv fn request(id: u64, method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}\n" }
+
+pub fn Acp.hello() -> str {
+    request(HELLO, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"blood-drive\",\"version\":\"${blood_paint.VERSION}\"}}")
+}
+
+pub fn Acp.ask(mut a: Acp, text: str, mut out: Vec<str>) {
+    a.waiting.push(text.clone())
+    a.send_next(mut out)
+}
+
+priv fn Acp.send_next(mut a: Acp, mut out: Vec<str>) {
+    if !a.ready || a.busy || a.waiting.is_empty() { return }
+    let text: str = a.waiting.remove(0) ?? ""
+    a.busy = true
+    out.push(request(PROMPT_ID, "session/prompt", "{\"sessionId\":${std.json.encode(a.session)},\"prompt\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}"))
+}
+
+pub fn Acp.cancel(a: Acp) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${std.json.encode(a.session)}}}\n" }
+
+priv fn Acp.configure(a: Acp, id: u64, option: str, value: str) -> str {
+    request(id, "session/set_config_option", "{\"sessionId\":${std.json.encode(a.session)},\"configId\":\"$option\",\"value\":${std.json.encode(value)}}")
+}
+
+/// Takes one line from the assistant. Replies go to `out`, and what the person should see goes to `news`.
+pub fn Acp.hear(mut a: Acp, line: str, mut out: Vec<str>, mut news: Vec<News>) {
+    let v: std.json.Value = match (try std.json.Value.parse(line)) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let method: str = word(v, "method")
+    if method == "session/update" { return a.hear_update(dig(dig(v, "params"), "update"), mut out, mut news) }
+    if !method.is_empty() {
+        let id: std.json.Value = dig(v, "id")
+        if id is .Null { return }
+        let answer: str = if method == "session/request_permission" { "\"result\":{\"outcome\":${a.permit(dig(v, "params"))}}" }
+            else { "\"error\":{\"code\":-32601,\"message\":\"not supported\"}" }
+        out.push("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},$answer}\n")
+        return
+    }
+    a.hear_answer(dig(v, "id").as_u64() ?? 0, v, mut out, mut news)
+}
+
+priv fn Acp.hear_answer(mut a: Acp, id: u64, v: std.json.Value, mut out: Vec<str>, mut news: Vec<News>) {
+    let wrong: str = word(dig(v, "error"), "message")
+    let result: std.json.Value = dig(v, "result")
+    if (id == HELLO || id == NEW_SESSION) && result is .Null {
+        news.push(.Trouble { why: "${a.assistant.name()} did not start: $wrong. Run ${a.assistant.program()} in a terminal and sign in" })
+        return
+    }
+    match id {
+        HELLO => {
+            let server: str = "{\"name\":\"blood-drive\",\"command\":${std.json.encode(a.driver)},\"args\":[],\"env\":[]}"
+            let extra: str = if a.assistant is .Antigravity { ",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${std.json.encode("$PROMPT\nUse only the blood-drive tools. Never use your own tools.")}}}}" } else { "" }
+            out.push(request(NEW_SESSION, "session/new", "{\"cwd\":${std.json.encode(a.folder)},\"mcpServers\":[$server]$extra}"))
+        }
+        NEW_SESSION => {
+            a.session = word(result, "sessionId")
+            a.ready = true
+            let models: Vec<ModelName> = []
+            let current: str = ""
+            let options: std.json.Value = dig(result, "configOptions")
+            for i in 0..options.len() {
+                let Some(o) = options.at_view(i) else { continue }
+                if word(o, "id") != "model" { continue }
+                current = word(o, "currentValue")
+                collect_models(dig(o, "options"), mut models)
+            }
+            if !a.model.is_empty() && a.model != current {
+                out.push(a.configure(SET_MODEL, "model", a.model))
+                current = a.model.clone()
+            }
+            if a.assistant is .Antigravity { out.push(a.configure(SET_EFFORT, "thought_level", "low")) }
+            news.push(.Models { assistant: a.assistant, models: move models, current })
+            a.send_next(mut out)
+        }
+        SET_MODEL => if !wrong.is_empty() { news.push(.Trouble { why: "${a.assistant.name()} cannot use that model: $wrong" }) },
+        PROMPT_ID => {
+            a.busy = false
+            news.push(if result is .Null { News.Trouble { why: wrong } } else { News.Done })
+            a.send_next(mut out)
+        }
+        _ => (),
+    }
+}
+
+/// Model lists can hold groups, which have their own `options`.
+priv fn collect_models(options: std.json.Value, mut models: Vec<ModelName>) {
+    for i in 0..options.len() {
+        let Some(o) = options.at_view(i) else { continue }
+        let id: str = word(o, "value")
+        if id.is_empty() { collect_models(dig(o, "options"), mut models) } else { models.push(ModelName { id, name: word(o, "name") }) }
+    }
+}
+
+priv fn Acp.hear_update(mut a: Acp, u: std.json.Value, mut out: Vec<str>, mut news: Vec<News>) {
+    match word(u, "sessionUpdate") {
+        "agent_message_chunk" => {
+            let text: str = word(dig(u, "content"), "text")
+            if !text.is_empty() { news.push(.Reply { text }) }
+        }
+        "tool_call" => {
+            if a.assistant is .Antigravity && !own_tool(u) && !tool_manual(u) {
+                out.push(a.cancel())
+                news.push(.Stray { why: "Antigravity tried to use its own ${word(u, "name")} tool, so Blood Drive stopped it" })
+                return
+            }
+            if tool_manual(u) { return }
+            let name: str = if own_tool(u) { word(dig(u, "rawInput"), "ToolName") } else { word(u, "title").replace("blood-drive_", "") }
+            news.push(.Doing { what: doing("mcp__blood-drive__$name") })
+        }
+        _ => (),
+    }
+}
+
+/// Whether an Antigravity tool call goes to Blood Drive.
+priv fn own_tool(call: std.json.Value) -> bool {
+    word(call, "name") == "call_mcp_tool" && word(dig(call, "rawInput"), "ServerName") == "blood-drive"
+}
+
+/// Antigravity reads a tool's description from its own folder before the first use.
+priv fn tool_manual(call: std.json.Value) -> bool {
+    let path: str = word(dig(call, "rawInput"), "Path").replace("/", "\\")
+    word(call, "name") == "read_file" && path.contains("\\.gemini\\antigravity-cli\\mcp\\blood-drive\\") && !path.contains("..")
+}
+
+/// Allows Blood Drive's own tools and declines everything else.
+priv fn Acp.permit(a: Acp, params: std.json.Value) -> str {
+    let wanted: str = if a.assistant is .Antigravity && own_tool(dig(params, "toolCall")) { "allow_once" } else { "reject_once" }
+    let options: std.json.Value = dig(params, "options")
+    for i in 0..options.len() {
+        let Some(o) = options.at_view(i) else { continue }
+        if word(o, "kind") == wanted { return "{\"outcome\":\"selected\",\"optionId\":${std.json.encode(word(o, "optionId"))}}" }
+    }
+    "{\"outcome\":\"cancelled\"}"
+}
+
+/// OpenCode settings for this run only: every tool is off except Blood Drive's.
+pub fn opencode_config() -> str {
+    let rules: str = "{\"*\":\"deny\",\"blood-drive_*\":\"allow\"}"
+    "{\"permission\":$rules,\"default_agent\":\"build\",\"agent\":{\"build\":{\"permission\":$rules,\"prompt\":${std.json.encode(PROMPT)}}}}"
+}

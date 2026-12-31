@@ -1,0 +1,287 @@
+namespace blood_talk
+
+pub shareable extern service Voice {
+    fn com_start(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
+    fn com_create(@ptr class: [u8], outer: u64, context: u32, @ptr interface: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    @indirect fn speak(fp: u64, this: u64, @ptr text: [u16], flags: u32, stream: u64) -> i32
+    @indirect fn set_rate(fp: u64, this: u64, rate: i32) -> i32
+}
+
+/// The Windows voice. `object` is zero when none is installed.
+@derive(Copy)
+pub struct Mouth {
+    priv object: u64
+}
+
+priv const CLASS_VOICE: [u8; 16] = [
+    0x77, 0x93, 0x74, 0x96, 0x91, 0x33, 0xD2, 0x11, 0x9E, 0xE3, 0x00, 0xC0, 0x4F, 0x79, 0x73, 0x96,
+]
+priv const INTERFACE_VOICE: [u8; 16] = [
+    0x74, 0xDF, 0x44, 0x6C, 0xB9, 0x72, 0x92, 0x49, 0xA1, 0xEC, 0xEF, 0x99, 0x6E, 0x04, 0x22, 0xD4,
+]
+priv const SPEAK: u64 = 20
+priv const SET_RATE: u64 = 28
+// Asynchronous and never read as markup. HUSH also drops what is waiting.
+priv const SPEAK_NEXT: u32 = 0x11
+priv const SPEAK_HUSH: u32 = 0x13
+
+priv fn method(object: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let table: u64 = std.ffi.Ptr.from_raw<u64>(object).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(index)
+}
+
+/// How fast the Windows voice reads at each pace.
+priv fn windows_rate(pace: i64) -> i32 { 2 + pace.to_i32() * 3 }
+
+pub fn Mouth.open(pace: i64) -> Mouth needs { Voice, std.Unsafe } {
+    let _ = Voice.com_start(0, 0)
+    let object: u64 = 0
+    if Voice.com_create(CLASS_VOICE, 0, 1, INTERFACE_VOICE, mut object) != 0 { return Mouth { object: 0 } }
+    let _ = Voice.set_rate(method(object, SET_RATE), object, windows_rate(pace))
+    Mouth { object }
+}
+
+priv fn Mouth.say(m: Mouth, text: str, flags: u32) needs { Voice, std.Unsafe } {
+    if m.object != 0 {
+        let _ = Voice.speak(method(m.object, SPEAK), m.object, std.sys.utf8_to_utf16_nul(text), flags, 0)
+    }
+}
+
+/// Speaks one line to its end and says whether Windows could play it.
+pub fn try_voice(text: str) -> bool needs { Voice, std.Unsafe } {
+    let m = Mouth.open(0)
+    m.object != 0 && Voice.speak(method(m.object, SPEAK), m.object, std.sys.utf8_to_utf16_nul(text), 0x10, 0) == 0
+}
+
+pub shareable extern service Sound {
+    fn open(mut out: u64, device: u32, format: WaveFormat, callback: u64, user: u64, flags: u32) -> u32 = "waveOutOpen"
+    fn close(sound: u64) -> u32 = "waveOutClose"
+    fn prepare(sound: u64, header: u64, bytes: u32) -> u32 = "waveOutPrepareHeader"
+    fn unprepare(sound: u64, header: u64, bytes: u32) -> u32 = "waveOutUnprepareHeader"
+    fn write(sound: u64, header: u64, bytes: u32) -> u32 = "waveOutWrite"
+    fn reset(sound: u64) -> u32 = "waveOutReset"
+    fn alloc(bytes: u64) -> u64 = "CoTaskMemAlloc"
+    fn free(block: u64) = "CoTaskMemFree"
+}
+
+priv const SOUND_HEADER: u32 = 48
+priv const SOUND_DONE: u32 = 1
+
+/// Plays sound in order. Each block is Windows memory: one header, then the sound it points to.
+pub struct Player {
+    priv handle: u64 = 0
+    priv blocks: Vec<u64> = []
+}
+
+priv fn number(wav: [u8], at: u64) -> u32 {
+    wav[at].to_u32() | (wav[at + 1].to_u32() << 8) | (wav[at + 2].to_u32() << 16) | (wav[at + 3].to_u32() << 24)
+}
+
+/// Where the sound of a 16-bit mono WAV file starts, and its sample rate.
+pub fn wav_sound(wav: [u8]) -> Option<(u64, u32)> {
+    if wav.len < 44 { return .None }
+    let rate: u32 = 0
+    let at: u64 = 12
+    while at + 8 <= wav.len {
+        let size: u64 = number(wav, at + 4).to_u64()
+        if number(wav, at) == 0x61746164 { return if rate == 0 { .None } else { .Some((at + 8, rate)) } }
+        if number(wav, at) == 0x20746D66 && at + 24 <= wav.len {
+            if number(wav, at + 8) != 0x0001_0001 || wav[at + 22] != 16 { return .None }
+            rate = number(wav, at + 12)
+        }
+        at += 8 + size + size % 2
+    }
+    .None
+}
+
+pub fn Player.play(mut p: Player, wav: [u8]) -> bool needs { Sound, std.Unsafe } {
+    let .Some((start, rate)) = wav_sound(wav) else { return false }
+    p.clear_finished()
+    if p.handle == 0 {
+        let format = WaveFormat { tag: 1, channels: 1, rate, bytes_per_second: rate * 2, align: 2, bits: 16, extra: 0 }
+        if Sound.open(mut p.handle, 0xFFFF_FFFF, format, 0, 0, 0) != 0 {
+            p.handle = 0
+            return false
+        }
+    }
+    let length: u64 = wav.len - start
+    let block: u64 = Sound.alloc(SOUND_HEADER.to_u64() + length)
+    if block == 0 { return false }
+    let data: u64 = block + SOUND_HEADER.to_u64()
+    let to = std.ffi.MutPtr.from_raw<u8>(data)
+    for i in 0..length { to.write_at(i, wav[start + i]) }
+    std.ffi.MutPtr.from_raw<WaveHeader>(block).write_at(0, WaveHeader { data, length: length.to_u32(), recorded: 0, user: 0, flags: 0, loops: 0, next: 0, reserved: 0 })
+    let _ = Sound.prepare(p.handle, block, SOUND_HEADER)
+    let _ = Sound.write(p.handle, block, SOUND_HEADER)
+    p.blocks.push(block)
+    true
+}
+
+pub fn Player.clear_finished(mut p: Player) needs { Sound, std.Unsafe } {
+    while !p.blocks.is_empty() {
+        let block: u64 = p.blocks[0]
+        if (std.ffi.Ptr.from_raw<WaveHeader>(block).read().flags & SOUND_DONE) == 0 { return }
+        let _ = Sound.unprepare(p.handle, block, SOUND_HEADER)
+        Sound.free(block)
+        let _ = try p.blocks.remove(0)
+    }
+}
+
+pub fn Player.playing(p: Player) -> bool { !p.blocks.is_empty() }
+
+pub fn Player.hush(mut p: Player) needs { Sound, std.Unsafe } {
+    if p.handle == 0 { return }
+    let _ = Sound.reset(p.handle)
+    p.clear_finished()
+    if p.blocks.is_empty() {
+        let _ = Sound.close(p.handle)
+        p.handle = 0
+    }
+}
+
+/// Plays a tenth of a second of silence and says whether Windows finished it.
+pub fn try_player() -> bool needs { Sound, Desk, std.Unsafe } {
+    let wav: Vec<u8> = [
+        0x52, 0x49, 0x46, 0x46, 0xE4, 0x12, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20, 16, 0, 0, 0, 1, 0,
+        1, 0, 0xC0, 0x5D, 0, 0, 0x80, 0xBB, 0, 0, 2, 0, 16, 0, 0x64, 0x61, 0x74, 0x61, 0xC0, 0x12, 0, 0,
+    ]
+    for _ in 0..4_800 { wav.push(0) }
+    let p = Player {}
+    if !p.play(wav.view_of()) { return false }
+    for _ in 0..40 {
+        Desk.sleep(25)
+        p.clear_finished()
+        if !p.playing() { break }
+    }
+    let done: bool = !p.playing()
+    p.hush()
+    done
+}
+
+/// Which voice reads, and how fast.
+pub struct VoiceChoice {
+    pub natural: bool
+    pub speaker: str
+    pub pace: i64
+}
+
+pub enum MouthCue {
+    Say { text: str }
+    Use { voice: VoiceChoice }
+    Hush
+    Quit
+}
+
+pub fn voice_command(folder: str, out: str, voice: VoiceChoice, text: str) -> std.sys.Command {
+    let file: str = "default-voice"
+    for s in speakers() {
+        if s.name == voice.speaker { file = s.file.clone() }
+    }
+    let c: std.sys.Command = std.sys.command(voice_program(folder))
+    let stretch: str = if voice.pace > 0 { "-0.4" } else if voice.pace < 0 { "0.4" } else { "0" }
+    for a in [
+        "--lang", "en", "--quant", "q8", "--threads", "4", "--device", "cpu", "--model", "$folder\\model",
+        "--voice", "$folder\\voices\\$file.safetensors", "--condition", "duration_delta=$stretch", "--output", out.clone(), "--", text.clone(),
+    ] { std.sys.arg(mut c, a) }
+    c
+}
+
+/// A hush also drops what was waiting to be said before it.
+pub fn drop_hushed(move cues: Vec<MouthCue>) -> Vec<MouthCue> {
+    let last: u64 = 0
+    for i in 0..cues.len() {
+        if cues[i] is .Hush { last = i }
+    }
+    let kept: Vec<MouthCue> = []
+    let i: u64 = 0
+    for cue in move cues {
+        if i >= last || !(cue is .Say { .. }) { kept.push(move cue) }
+        i += 1
+    }
+    kept
+}
+
+/// Makes the sound of one text. Returns nothing when a cue arrived that ends it, or when it failed.
+priv fn make_sound(folder: str, voice: VoiceChoice, text: str, mut waiting: Vec<MouthCue>, cues: std.sync.Channel<MouthCue>) -> Option<Vec<u8>>
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let out: str = "$folder\\speech.wav"
+    let child: std.sys.IoChild = std.sys.spawn_io(voice_command(folder, out, voice, text), std.sys.SpawnOptions.piped())?
+    defer child.abort()
+    while child.wait_within(10_000_000)? is .None {
+        while cues.try_recv() is .Ok(cue) {
+            let ends: bool = !(cue is .Say { .. })
+            waiting.push(move cue)
+            if ends { return .None }
+        }
+    }
+    if !std.sys.Fs.exists(out)? { return .None }
+    let wav: Vec<u8> = std.sys.Fs.read(out)?
+    std.sys.Fs.remove(out)?
+    .Some(wav)
+}
+
+pub fn run_mouth(cues: std.sync.Channel<MouthCue>, folder: str, voice: VoiceChoice) needs { Voice, Sound, std.sys.Process, std.sys.Fs, std.Unsafe } {
+    let choice: VoiceChoice = voice.clone()
+    let m = Mouth.open(choice.pace)
+    let player = Player {}
+    let waiting: Vec<MouthCue> = []
+    loop {
+        if waiting.is_empty() {
+            match cues.recv_timeout(500_000_000) {
+                .Ok(cue) => waiting.push(move cue),
+                .Err(e) => {
+                    if e is .Closed { break }
+                    player.clear_finished()
+                    continue
+                }
+            }
+        }
+        while cues.try_recv() is .Ok(cue) { waiting.push(move cue) }
+        waiting = drop_hushed(move waiting)
+        match waiting.remove(0) ?? MouthCue.Hush {
+            .Say { text } => {
+                let made: Option<Vec<u8>> = .None
+                let cut: bool = false
+                if choice.natural && voice_installed(folder) {
+                    let before: u64 = waiting.len()
+                    match (try make_sound(folder, choice, text, mut waiting, cues)) {
+                        .Ok(sound) => made = move sound,
+                        .Err(_) => (),
+                    }
+                    for i in before..waiting.len() { cut = cut || !(waiting[i] is .Say { .. }) }
+                }
+                if made is .Some(wav) { let _ = player.play(wav.view_of()) } else if !cut { m.say(text, SPEAK_NEXT) }
+            }
+            .Use { voice } => {
+                choice = voice
+                let _ = m.object != 0 && Voice.set_rate(method(m.object, SET_RATE), m.object, windows_rate(choice.pace)) == 0
+            }
+            .Hush => {
+                m.say("", SPEAK_HUSH)
+                player.hush()
+            }
+            .Quit => break,
+        }
+    }
+    m.say("", SPEAK_HUSH)
+    player.hush()
+}
+
+/// Text without the marks that a voice would read aloud.
+pub fn speakable(text: str) -> str {
+    let out: str = text.clone()
+    for mark in ["**", "`", "#", "* "] { out = out.replace(mark, "") }
+    out.trim().clone()
+}
+
+/// Where the last finished sentence in `text` ends, or 0.
+pub fn sentence_end(text: str) -> u64 {
+    let bytes: [u8] = std.bytes.of_str(text).view_of()
+    let i: u64 = bytes.len()
+    while i > 1 {
+        i -= 1
+        let stop: u8 = bytes[i - 1]
+        if (bytes[i] == ' ' || bytes[i] == '\n') && (stop == '.' || stop == '!' || stop == '?' || stop == ':') { return i }
+    }
+    0
+}
