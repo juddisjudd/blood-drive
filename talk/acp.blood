@@ -18,7 +18,8 @@ pub struct Acp {
 }
 
 priv const ONLY_OURS: str = "Use only the blood-drive tools, with one exception: look and act save their picture as a file named media_0.jpg, and you see it only when you open that file with read_file. Open it after every look and every act. Never read any other file, and never use your other tools.
-The arguments of act look like this: {\"view\":3,\"steps\":[{\"action\":\"click\",\"x\":200,\"y\":90},{\"action\":\"draw\",\"points\":[[10,10],[40,25],[60,10]]},{\"action\":\"key\",\"keys\":\"ctrl+z\",\"count\":4}]}"
+The arguments of act look like this: {\"view\":3,\"steps\":[{\"action\":\"click\",\"x\":200,\"y\":90},{\"action\":\"draw\",\"points\":[[10,10],[40,25],[60,10]]},{\"action\":\"key\",\"keys\":\"ctrl+z\",\"count\":4}]}
+The arguments of watch are {} to watch the front window and {\"stop\":true} to end the watch. To see the watched window, call look with {\"watched\":true}."
 priv const HELLO: u64 = 1
 priv const NEW_SESSION: u64 = 2
 priv const SET_MODEL: u64 = 3
@@ -77,7 +78,7 @@ priv fn Acp.hear_answer(mut a: Acp, id: u64, v: std.json.Value, mut out: Vec<str
     }
     match id {
         HELLO => {
-            let server: str = "{\"name\":\"blood-drive\",\"command\":${std.json.encode(a.driver)},\"args\":[],\"env\":[]}"
+            let server: str = "{\"name\":\"blood-drive\",\"command\":${std.json.encode(a.driver)},\"args\":[\"--app\"],\"env\":[]}"
             let extra: str = if a.assistant is .Antigravity { ",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${std.json.encode("$PROMPT\n$ONLY_OURS")}}}}" } else { "" }
             out.push(request(NEW_SESSION, "session/new", "{\"cwd\":${std.json.encode(a.folder)},\"mcpServers\":[$server]$extra}"))
         }

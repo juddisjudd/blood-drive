@@ -92,6 +92,7 @@ pub struct Threads {
     pub ears: std.sync.Channel<EarsCue>
     pub brain: std.sync.Channel<BrainCue>
     pub mouth: std.sync.Channel<MouthCue>
+    pub quick: std.sync.Channel<QuickCue>
     pub news: std.sync.Channel<News>
     pub fetch: std.sync.Channel<FetchCue>
     pub update: std.sync.Channel<UpdateCue>
@@ -105,6 +106,7 @@ pub struct Places {
 }
 
 priv fn Places.voice(p: Places) -> str { "${p.home}\\voice" }
+priv fn Places.notebook(p: Places) -> str { "${p.home}\\memory.json" }
 priv fn Places.settings(p: Places) -> str { "${p.home}\\settings.json" }
 
 priv fn Settings.voice(s: Settings) -> VoiceChoice { VoiceChoice { natural: s.natural, speaker: s.speaker.clone(), pace: s.pace } }
@@ -115,6 +117,13 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
         .StopHearing => { let _ = t.ears.try_send(.Finish) }
         .ForgetHearing => { let _ = t.ears.try_send(.Cancel) }
         .Ask { text, manner } => { let _ = t.brain.try_send(.Ask { text, manner }) }
+        .Quick { id, command } => { let _ = t.quick.try_send(.Run { id, command }) }
+        .Did { what } => { let _ = t.brain.try_send(.Did { what }) }
+        .Check => { let _ = t.brain.try_send(.Check) }
+        .EndWatch => { let _ = Desk.set_property(tray_window(), std.sys.utf8_to_utf16_nul("BloodDriveWatch"), 0) }
+        .Forget { id } => { let _ = t.brain.try_send(.Forget { id }) }
+        .ForgetAll => { let _ = t.brain.try_send(.ForgetAll) }
+        .Remember => { let _ = t.brain.try_send(.Remember { on: s.remember }) }
         .Interrupt => {
             stop_hands()
             let _ = t.brain.try_send(.Interrupt)
@@ -150,9 +159,18 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
     }
 }
 
+priv fn tray_window() -> u64 needs { Desk } { Desk.find(0, std.sys.utf8_to_utf16_nul(TRAY_TITLE)) }
+
+/// Whether `blood-drive.exe` watches a window, and how often it saw a change there.
+priv fn watch_state() -> (bool, u64) needs { Desk } {
+    let window: u64 = tray_window()
+    if window == 0 { return (false, 0) }
+    (Desk.get_property(window, std.sys.utf8_to_utf16_nul("BloodDriveWatch")) != 0, Desk.get_property(window, std.sys.utf8_to_utf16_nul("BloodDriveSeen")))
+}
+
 /// Stops the steps that `blood-drive.exe` is in the middle of. It reads this count before each one.
 priv fn stop_hands() needs { Desk } {
-    let window: u64 = Desk.find(0, std.sys.utf8_to_utf16_nul(TRAY_TITLE))
+    let window: u64 = tray_window()
     let name: Vec<u16> = std.sys.utf8_to_utf16_nul("BloodDriveStops")
     if window != 0 { let _ = Desk.set_property(window, name, Desk.get_property(window, name) + 1) }
 }
@@ -215,6 +233,7 @@ priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden
     let placed: u64 = 0
     let spot: Option<Dot> = b.settings.spot
     let drag = Drag {}
+    let peeked: u64 = 0
     while !b.quit {
         let wishes: Vec<Wish> = []
         let driving: bool = b.phase is .Thinking
@@ -238,6 +257,13 @@ priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden
         while t.news.try_recv() is .Ok(n) {
             b.learn(move n, mut wishes)
             r.invalidate_all()
+        }
+        if b.now > peeked + 300 {
+            peeked = b.now
+            let was: bool = b.watching
+            let (on, seen): (bool, u64) = watch_state()
+            b.follow_watch(on, seen, mut wishes)
+            if was != on { r.invalidate_all() }
         }
         if b.moving() || !wishes.is_empty() { r.invalidate_all() }
         let open: bool = r.next(mut b, |b, mut sh| bar_windows(b, place, mut sh), bar_draw, |mut b, move m, mut _c| b.take(move m, mut wishes))
@@ -292,6 +318,7 @@ priv fn rehearse(assets: str) needs { Desk, ui.WindowHost } {
             }
             3 => {
                 b.phase = .Idle
+                b.watching = true
                 b.doing = ""
                 b.reply = "The March invoice is open. It is for 240 dollars and is due on Friday, so you still have three days to pay it."
             }
@@ -329,6 +356,12 @@ priv fn rehearse(assets: str) needs { Desk, ui.WindowHost } {
                 b.panel.page = .App
             }
             12 => {
+                b.panel.page = .Memory
+                b.panel.notes = [
+                    Reminder { id: 1, app: "", text: "Likes short emails without a greeting." }, Reminder { id: 2, app: "Outlook", text: "Never send. Only save a draft, and say what it is about." },
+                ]
+            }
+            13 => {
                 b.panel.packaged = true
                 b.panel.page = .About
                 b.panel.update = .Found { version: "9.9.9" }
@@ -516,10 +549,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         std.sys.Fs.make_dir_all(p.voice())?
         let saved: Option<str> = try std.sys.Fs.read_text(p.settings())
         let settings: Settings = read_settings(saved ?? "")
-        let launch = Launch { driver: driver.clone(), folder: work.clone(), opencode_env: opencode_env() }
+        let launch = Launch { driver: driver.clone(), folder: work.clone(), opencode_env: opencode_env(), notebook: p.notebook() }
         let t = Threads {
             ears: std.sync.Channel.unbounded<EarsCue>(), brain: std.sync.Channel.unbounded<BrainCue>(),
-            mouth: std.sync.Channel.unbounded<MouthCue>(), news: std.sync.Channel.unbounded<News>(), fetch: std.sync.Channel.unbounded<FetchCue>(),
+            mouth: std.sync.Channel.unbounded<MouthCue>(), quick: std.sync.Channel.unbounded<QuickCue>(), news: std.sync.Channel.unbounded<News>(), fetch: std.sync.Channel.unbounded<FetchCue>(),
             update: std.sync.Channel.unbounded<UpdateCue>(),
         }
         let own: str = p.program[0..(p.program.rfind("\\") ?? 0)].clone()
@@ -529,7 +562,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         let again: bool = false
         scope {
             let ears = fork { run_ears(t.ears, t.news, speech, settings.wake, settings.habit, tape) }
-            let brain = fork { run_brain(t.brain, t.news, launch, settings.assistant, settings.model()) }
+            let brain = fork { run_brain(t.brain, t.news, launch, settings.assistant, settings.model(), settings.remember) }
+            let quick = fork { run_quick(t.quick, t.news, driver) }
             let mouth = fork { run_mouth(t.mouth, t.news, p.voice(), settings.voice()) }
             let fetch = fork { run_fetch(t.fetch, t.news, p.voice(), tools) }
             let tray = fork { run_tray(t.news) }
@@ -539,19 +573,22 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
             let _ = t.ears.try_send(.Quit)
             let _ = t.brain.try_send(.Quit)
             let _ = t.mouth.try_send(.Quit)
+            let _ = t.quick.try_send(.Quit)
             let _ = t.fetch.try_send(.Quit)
             let _ = t.update.try_send(.Quit)
             ears.join_ok()
             brain.join_ok()
             mouth.join_ok()
+            quick.join_ok()
             fetch.join_ok()
             update.join_ok()
             tray.join_ok()
         }
-        let Threads { ears, brain, mouth, news, fetch, update } = move t
+        let Threads { ears, brain, mouth, quick, news, fetch, update } = move t
         ears.release()
         brain.release()
         mouth.release()
+        quick.release()
         news.release()
         fetch.release()
         update.release()

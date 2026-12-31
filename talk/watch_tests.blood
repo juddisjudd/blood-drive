@@ -1,0 +1,61 @@
+namespace blood_talk
+
+priv fn watching(hidden: bool) -> (Bar, Vec<Wish>) {
+    let b = Bar { phase: .Idle, ears_ready: true, now: 100_000, hidden }
+    let out: Vec<Wish> = []
+    b.follow_watch(true, 1, mut out)
+    (b, out)
+}
+
+test "a change in the watched window is looked at quietly" {
+    let (b, out) = watching(true)
+    assert out.len() == 1 && out[0] is .Check
+    b.learn(.Doing { what: "Looking" }, mut out)
+    b.learn(.Reply { text: "-" }, mut out)
+    b.learn(.Done, mut out)
+    assert b.hidden && b.reply.is_empty() && !b.checking
+    assert out.len() == 1
+    b.follow_watch(true, 1, mut out)
+    assert out.len() == 1
+}
+
+test "the news is told, also when the drop is hidden" {
+    let (b, out) = watching(true)
+    b.learn(.Reply { text: "The build is done." }, mut out)
+    b.learn(.Done, mut out)
+    assert !b.hidden && b.visiting
+    assert b.headline() == "The build is done."
+    assert out[out.len() - 1] is .Say { .. }
+}
+
+test "talking comes before a look, and the look follows later" {
+    let (b, out) = watching(false)
+    b.start_listening(true, mut out)
+    assert !b.checking && !b.cut
+    b.drop_listening(mut out)
+    out.clear()
+    b.follow_watch(true, 1, mut out)
+    assert out.is_empty()
+    b.now += 6_000
+    b.follow_watch(true, 1, mut out)
+    assert out.len() == 1 && out[0] is .Check
+}
+
+test "work that was asked for in advance can be seen and stopped" {
+    let (b, out) = watching(true)
+    b.learn(.Reply { text: "The download is done." }, mut out)
+    b.learn(.Doing { what: doing("mcp__blood-drive__act") }, mut out)
+    assert b.phase is .Thinking && !b.hidden
+    b.stop(mut out)
+    assert b.phase is .Idle
+}
+
+test "a new assistant means that nothing is watched" {
+    let (b, out) = watching(false)
+    b.learn(.Trouble { why: "Claude stopped" }, mut out)
+    b.learn(.Fresh, mut out)
+    assert !b.watching
+    let ended: bool = false
+    for w in out { if w is .EndWatch { ended = true } }
+    assert ended
+}

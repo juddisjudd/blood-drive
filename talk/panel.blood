@@ -14,15 +14,16 @@ pub struct LessonState {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Page { Assistant, Listening, Voice, App, About }
+pub enum Page { Assistant, Listening, Voice, Memory, App, About }
 
-pub fn pages() -> [Page; 5] { [.Assistant, .Listening, .Voice, .App, .About] }
+pub fn pages() -> [Page; 6] { [.Assistant, .Listening, .Voice, .Memory, .App, .About] }
 
 pub fn Page.name(p: Page) -> str {
     match p {
         .Assistant => "Assistant",
         .Listening => "Listening",
         .Voice => "Voice",
+        .Memory => "Memory",
         .App => "App",
         .About => "About",
     }
@@ -45,6 +46,9 @@ pub struct Panel {
     /// What the person typed to find a model.
     pub filter: ui.TextField = ui.TextField {}
     pub startup: bool = false
+    pub notes: Vec<Reminder> = []
+    /// Whether "Forget all" was pressed once.
+    pub sure: bool = false
     pub voice: VoiceState = .Missing { why: "" }
 }
 
@@ -67,6 +71,9 @@ pub enum PanelMsg {
     Support
     Through
     ResetSpot
+    Remember
+    Forget { id: u64 }
+    ForgetAll
     Aloud
     Natural { on: bool }
     Speaker { name: str }
@@ -93,6 +100,7 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
         }
         .Page { page } => {
             b.panel.page = page
+            b.panel.sure = false
             b.panel.choosing = false
             return
         }
@@ -138,6 +146,22 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
         }
         .Support => {
             out.push(.Open { url: SUPPORT.clone() })
+            return
+        }
+        .Remember => {
+            b.settings.remember = !b.settings.remember
+            out.push(.Remember)
+        }
+        .Forget { id } => {
+            out.push(.Forget { id })
+            return
+        }
+        .ForgetAll => {
+            b.panel.sure = !b.panel.sure
+            if b.panel.sure { return }
+            b.stop(mut out)
+            b.clear_words()
+            out.push(.ForgetAll)
             return
         }
         .Through => b.settings.through = !b.settings.through,
@@ -261,6 +285,7 @@ pub fn draw_panel(b: Bar, mut v: ui.View<Msg>) {
                     .Assistant => draw_assistant(b, mut v),
                     .Listening => draw_listening(b, mut v),
                     .Voice => draw_voice(b, mut v),
+                    .Memory => draw_memory(b, mut v),
                     .App => draw_app(b, mut v),
                     .About => draw_about(b, mut v),
                 }
@@ -334,6 +359,40 @@ priv fn draw_voice(b: Bar, mut v: ui.View<Msg>) {
         }
     }
     if b.settings.natural && b.panel.voice is .Installed { draw_speakers(b, mut v) }
+}
+
+priv fn draw_memory(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "memory-rows") { mut v =>
+        toggle(mut v, "remember", "Remember between conversations", b.settings.remember, .Panel { change: .Remember })
+        line(mut v, "line-all")
+        v.row("all", ui.Box { w: .Fill, h: .Fixed { pt: ROW }, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            v.text("name", "Notes and last requests", v.style(name_style(true)))
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            push_button(mut v, "wipe", if b.panel.sure { "Really?" } else { "Forget all" }, b.panel.sure, .Panel { change: .ForgetAll })
+        }
+    }
+    note(mut v, "memory-note", "Kept in a file on this PC. The assistant reads it when a conversation starts.")
+    v.spacer("space", .Fill, .Fixed { pt: 4.0 })
+    if b.panel.notes.is_empty() { return note(mut v, "empty", "No notes yet. Say \"Remember that I like short emails\", or \"In Outlook, never send, only draft\".") }
+    group(mut v, "notes") { mut v =>
+        for i in 0..b.panel.notes.len() {
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                if i > 0 { line(mut v, "line") }
+                note_row(mut v, b.panel.notes[i])
+            }
+        }
+    }
+}
+
+priv fn note_row(mut v: ui.View<Msg>, n: Reminder) {
+    v.row("note", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: 8.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text_box("text", n.text, .Fill, .Hug, v.style(ui.Style { color: .Some(blood_paint.bright()), font: ui.Font { size_pt: 13.5, face: blood_paint.REGULAR, line_height: 19.0 } }))
+            if !n.app.is_empty() { v.text("app", "In ${n.app}", v.style(blood_paint.text(blood_paint.quiet(), 12.0, blood_paint.REGULAR))) }
+        }
+        push_button(mut v, "delete", "Forget", false, .Panel { change: .Forget { id: n.id } })
+        v.describe_label("Forget: ${n.text}")
+    }
 }
 
 priv fn draw_app(b: Bar, mut v: ui.View<Msg>) {

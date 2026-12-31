@@ -18,9 +18,13 @@ Blood Drive is a desktop assistant for Windows. Say what you want, and it looks 
 It runs on Claude Code, Antigravity or OpenCode, through the login you already have.
 
 - **Just keep talking.** Say "Hey Blood Drive" once, then add to the job, change it, or say "undo that".
+- **Quick things are instant.** "Scroll down", "go back" and "open Spotify" run on your PC, without the AI.
+- **Walk away.** Say "tell me when the download is done", and it speaks up when it is.
+- **It remembers.** Tell it once: "In Outlook, never send, only draft." Read and delete its notes in the settings.
 - **Talk or type.** Your speech is turned into text on your PC. Sound never leaves it.
-- **See what it does.** The pointer turns red while Blood Drive uses your PC. Touch the mouse and it stops.
+- **See what it does.** The pointer turns red while Blood Drive uses your PC. Say "stop" or press a key, and it stops.
 - **Stay in charge.** It asks before it sends, buys or deletes something, and it never types into password fields.
+- **Share the mouse.** While you use the mouse, it presses buttons without it.
 - **Get shown around.** Ask where something is, and it circles it on your screen.
 - **Hear the answer.** Pick a Windows voice, or one of ten natural voices that run on your PC.
 

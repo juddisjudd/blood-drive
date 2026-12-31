@@ -1,0 +1,103 @@
+/// Short commands that the PC can do at once, without the assistant.
+namespace blood_talk
+
+pub struct Instant {
+    /// What `blood-drive.exe quick` gets.
+    pub command: Vec<str>
+    /// What the bubble says when it worked.
+    pub said: str
+}
+
+pub enum QuickCue {
+    Run { id: u64, command: Vec<str> }
+    Quit
+}
+
+/// Runs short commands. Anything that does not fit the window in front goes to the assistant after all.
+pub fn run_quick(cues: std.sync.Channel<QuickCue>, news: std.sync.Channel<News>, driver: str) needs { std.sys.Process } {
+    loop {
+        match cues.recv() catch { std.sync.ChannelClosed { .. } => return } {
+            .Quit => return,
+            .Run { id, command } => {
+                let c: std.sys.Command = std.sys.command(driver)
+                std.sys.arg(mut c, "quick")
+                for a in command { std.sys.arg(mut c, a) }
+                let ran: Option<std.sys.Output> = try std.sys.Process.run(c)
+                let done: bool = match ran {
+                    .Some(o) => o.status is .Code(0),
+                    .None => false,
+                }
+                let _ = news.try_send(.Quick { id, done })
+            }
+        }
+    }
+}
+
+priv fn strip(mut words: Vec<str>, polite: [str]) {
+    loop {
+        let before: u64 = words.len()
+        let line: str = joined(words)
+        for p in polite {
+            let rest: str = if line.starts_with("$p ") { line[p.len() + 1..].clone() } else if line.ends_with(" $p") { line[0..line.len() - p.len() - 1].clone() } else { continue }
+            words = [w.clone() for w in rest.split(" ")]
+            break
+        }
+        if words.len() == before { return }
+    }
+}
+
+/// The command in `text`, if the whole text is one that needs no thinking.
+pub fn instant(text: str) -> Option<Instant> {
+    let trimmed: str = text.trim()
+    if trimmed.len() > 60 { return .None }
+    let words: Vec<str> = []
+    for w in trimmed.split(" ") {
+        let plain: str = letters(w)
+        if !plain.is_empty() { words.push(plain) }
+    }
+    strip(mut words, ["please", "okay", "ok", "now", "just", "can you", "could you", "for me"])
+    let whole: u64 = words.len()
+    strip(mut words, ["a bit", "a little", "a little bit", "slightly", "some more", "more", "again"])
+    let little: bool = words.len() < whole && (joined([letters(w) for w in trimmed.split(" ")]).contains(" bit") || trimmed.contains("little") || trimmed.contains("slightly"))
+    match joined(words) {
+        "scroll down" | "scroll" | "page down" | "go down" => one(if little { "scroll-down-little" } else { "scroll-down" }, "Scrolled down."),
+        "scroll up" | "scroll back up" | "page up" | "go up" => one(if little { "scroll-up-little" } else { "scroll-up" }, "Scrolled up."),
+        "scroll to the top" | "scroll all the way up" | "go to the top" | "back to the top" => one("top", "At the top."),
+        "scroll to the bottom" | "scroll all the way down" | "go to the bottom" => one("bottom", "At the bottom."),
+        "go back" | "back" | "go back a page" | "previous page" => one("back", "Went back."),
+        "go forward" | "forward" => one("forward", "Went forward."),
+        "new tab" | "open a new tab" | "open new tab" => one("new-tab", "Opened a new tab."),
+        "next tab" | "go to the next tab" | "switch to the next tab" => one("next-tab", "Next tab."),
+        "previous tab" | "last tab" | "go to the previous tab" => one("previous-tab", "Previous tab."),
+        "reopen tab" | "reopen the tab" | "reopen that tab" | "reopen the last tab" => one("reopen-tab", "Opened the tab again."),
+        "zoom in" => one("zoom-in", "Zoomed in."),
+        "zoom out" => one("zoom-out", "Zoomed out."),
+        "reset zoom" | "reset the zoom" => one("zoom-reset", "Normal size."),
+        "volume up" | "turn up the volume" | "turn the volume up" | "turn it up" | "louder" => one("volume-up", "Louder."),
+        "volume down" | "turn down the volume" | "turn the volume down" | "turn it down" | "quieter" => one("volume-down", "Quieter."),
+        _ => open_command(trimmed),
+    }
+}
+
+priv fn one(name: str, said: str) -> Option<Instant> { .Some(Instant { command: [name.clone()], said: said.clone() }) }
+
+/// "Open" and an app's name. The name is compared with the Start menu later.
+priv fn open_command(text: str) -> Option<Instant> {
+    let words: Vec<str> = text.split(" ")
+    let first: u64 = if letters(words[0]) == "please" { 1 } else { 0 }
+    if words.len() < first + 2 || words.len() > first + 5 || letters(words[first]) != "open" { return .None }
+    let name: str = joined(words[first + 1..])
+    while name.ends_with(".") || name.ends_with("!") || name.ends_with("?") || name.ends_with(",") { name = name[0..name.len() - 1].clone() }
+    if std.text.ascii_lower_str(name).ends_with(" please") { name = name[0..name.len() - 7].clone() }
+    while name.ends_with(",") { name = name[0..name.len() - 1].clone() }
+    if name.is_empty() || name.contains(",") || one_of(["the", "my", "a", "an", "this", "that", "it", "up"], letters(name.split(" ")[0])) { return .None }
+    .Some(Instant { command: ["open", name.clone()], said: "Opened $name." })
+}
+
+/// Whether nothing is likely to follow these words, so that a short pause is enough.
+pub fn complete_command(words: str) -> bool {
+    match instant(words) {
+        .Some(i) => i.command.len() == 1,
+        .None => false,
+    }
+}

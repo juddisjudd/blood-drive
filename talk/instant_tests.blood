@@ -1,0 +1,81 @@
+namespace blood_talk
+
+priv fn run_of(text: str) -> str {
+    match instant(text) {
+        .Some(i) => joined(i.command),
+        .None => "",
+    }
+}
+
+test "short commands run without the assistant" {
+    assert run_of("Scroll down.") == "scroll-down"
+    assert run_of("scroll down a bit") == "scroll-down-little"
+    assert run_of("Can you scroll up a little, please?") == "scroll-up-little"
+    assert run_of("Scroll down some more") == "scroll-down"
+    assert run_of("Okay, go back.") == "back"
+    assert run_of("Open a new tab.") == "new-tab"
+    assert run_of("Zoom in, please.") == "zoom-in"
+    assert run_of("Turn it down a bit") == "volume-down"
+}
+
+test "anything longer goes to the assistant" {
+    for text in ["Scroll down to the comments", "Go back and buy the other one", "Close the tab", "Undo that", "", "Open the notes", "Open my mail", "Open Paint, and draw a dog", "a new tab would be nice"] {
+        assert run_of(text) == ""
+    }
+}
+
+test "open keeps the name of the app as it was said" {
+    assert run_of("Open Paint.") == "open Paint"
+    assert run_of("Please open Visual Studio Code") == "open Visual Studio Code"
+    assert run_of("open Spotify, please.") == "open Spotify"
+}
+
+test "a whole command needs a shorter pause" {
+    assert pause_after("scroll down") < pause_after("scroll down to the")
+    assert pause_after("open paint") == pause_after("open the")
+}
+
+test "a short command answers at once and tells the assistant later" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.field.set("scroll down")
+    b.take(.Send, mut out)
+    assert out[out.len() - 1] is .Quick { .. }
+    assert b.phase is .Thinking
+    b.learn(.Quick { id: b.quick_id, done: true }, mut out)
+    assert b.phase is .Idle
+    assert b.headline() == "Scrolled down."
+    assert out[out.len() - 1] is .Did { .. }
+}
+
+test "a short command that does not fit goes to the assistant" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.field.set("go back")
+    b.take(.Send, mut out)
+    b.learn(.Quick { id: b.quick_id, done: false }, mut out)
+    assert b.phase is .Thinking
+    assert out[out.len() - 1] is .Ask { .. }
+}
+
+test "a stopped short command stays stopped" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.field.set("go back")
+    b.take(.Send, mut out)
+    b.stop(mut out)
+    assert !b.cut
+    let before: u64 = out.len()
+    b.learn(.Quick { id: b.quick_id, done: false }, mut out)
+    assert b.phase is .Idle && out.len() == before
+}
+
+test "after an interrupted job, a short command goes to the assistant" {
+    let b = Bar { phase: .Idle, ears_ready: true }
+    let out: Vec<Wish> = []
+    b.field.set("fill in the form")
+    b.take(.Send, mut out)
+    b.field.set("scroll down")
+    b.take(.Send, mut out)
+    assert out[out.len() - 1] is .Ask { .. }
+}

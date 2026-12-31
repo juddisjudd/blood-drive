@@ -60,7 +60,21 @@ pub struct Bar {
     pub cut: bool = false
     /// Whether the sentence being heard has already been acted on.
     pub settled: u64 = 0
+    /// What the bubble says once the short command that is running has worked.
+    pub quick: Option<str> = .None
+    pub quick_id: u64 = 0
+    /// Whether the assistant is watching a window.
+    pub watching: bool = false
+    /// How many changes in the watched window were looked at.
+    pub seen: u64 = 0
+    /// Whether the assistant is looking at one now. The person sees nothing of that until there is something to say.
+    pub checking: bool = false
+    pub aside: str = ""
+    /// A look that the person interrupted is repeated at this time.
+    pub check_again: u64 = 0
 }
+
+priv const CHECK_LATER_MS: u64 = 5_000
 
 /// A conversation ends after this much quiet.
 pub const CHAT_MS: u64 = 20_000
@@ -73,6 +87,14 @@ pub enum Wish {
     StopHearing
     ForgetHearing
     Ask { text: str, manner: Manner }
+    Quick { id: u64, command: Vec<str> }
+    Did { what: str }
+    Check
+    /// Marks the watch as over, after the program that kept it was stopped.
+    EndWatch
+    Forget { id: u64 }
+    ForgetAll
+    Remember
     Interrupt
     Say { text: str }
     Hush
@@ -160,7 +182,7 @@ pub fn Bar.settle(mut b: Bar) -> bool {
     true
 }
 
-priv fn Bar.clear_words(mut b: Bar) {
+pub fn Bar.clear_words(mut b: Bar) {
     b.reply = ""
     b.question = ""
     b.trouble = ""
@@ -192,9 +214,15 @@ pub fn Bar.drop_listening(mut b: Bar, mut out: Vec<Wish>) {
 /// Stops listening, thinking and speaking.
 pub fn Bar.stop(mut b: Bar, mut out: Vec<Wish>) {
     b.drop_listening(mut out)
+    if b.checking {
+        out.push(.Interrupt)
+        b.checking = false
+        b.check_again = b.now + CHECK_LATER_MS
+    }
     if b.phase is .Thinking {
         out.push(.Interrupt)
-        b.cut = true
+        b.cut = b.quick is .None
+        b.quick = .None
         b.phase = .Idle
         if b.reply.is_empty() { b.reply = "Stopped." }
     }
@@ -272,6 +300,7 @@ priv fn Bar.overhear(mut b: Bar, text: str, began: u64, done: bool, mut out: Vec
 priv fn Bar.ask(mut b: Bar, text: str, mut out: Vec<Wish>) { b.ask_as(text, false, mut out) }
 
 priv fn Bar.ask_as(mut b: Bar, text: str, loose: bool, mut out: Vec<Wish>) {
+    let short: Option<Instant> = if b.cut { .None } else { instant(text) }
     b.manner = Manner { loose, cut: b.cut }
     b.cut = false
     b.voiced = ""
@@ -282,7 +311,65 @@ priv fn Bar.ask_as(mut b: Bar, text: str, loose: bool, mut out: Vec<Wish>) {
     b.doing = ""
     b.trouble = ""
     b.phase = .Thinking
-    out.push(.Ask { text: text.clone(), manner: b.manner })
+    match short {
+        .Some(i) => {
+            b.quick = .Some(i.said.clone())
+            b.quick_id += 1
+            out.push(.Quick { id: b.quick_id, command: i.command.clone() })
+        }
+        .None => out.push(.Ask { text: text.clone(), manner: b.manner }),
+    }
+}
+
+/// Keeps up with the watched window. `seen` counts its changes.
+pub fn Bar.follow_watch(mut b: Bar, on: bool, seen: u64, mut out: Vec<Wish>) {
+    b.watching = on
+    let due: bool = seen > b.seen || (b.check_again != 0 && b.now >= b.check_again)
+    if !due || !(b.phase is .Idle) || b.checking || b.speaking || b.typing { return }
+    b.seen = seen
+    b.check_again = 0
+    b.checking = true
+    b.aside = ""
+    out.push(.Check)
+}
+
+/// Says something that the person did not just ask for, also when the drop is hidden.
+priv fn Bar.speak_up(mut b: Bar, text: str, mut out: Vec<Wish>) {
+    b.clear_words()
+    if b.hidden {
+        b.hidden = false
+        b.visiting = true
+    }
+    b.voiced = ""
+    b.said = 0
+    b.reply = text.trim().clone()
+    b.speak_rest(mut out)
+}
+
+/// The rest of a look at the watched window. Returns whether `n` belonged to it.
+priv fn Bar.hear_check(mut b: Bar, n: News, mut out: Vec<Wish>) -> bool {
+    if !b.checking { return false }
+    match n {
+        .Reply { text } => b.aside.push(text),
+        .Doing { what } => if what == doing("mcp__blood-drive__act") {
+            // Now it does what the person asked for in advance, so they must be able to see and stop it.
+            b.checking = false
+            b.speak_up(b.aside.clone(), mut out)
+            b.manner = Manner { loose: true }
+            b.doing = what.clone()
+            b.phase = .Thinking
+        },
+        .Done => {
+            b.checking = false
+            if !b.aside.trim().is_empty() && !not_for_me(b.aside) { b.speak_up(b.aside.clone(), mut out) }
+        }
+        .Trouble { .. } | .Stray { .. } => {
+            b.checking = false
+            return false
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Leaves only the icon beside the clock. Holding right Ctrl brings the drop back.
@@ -332,7 +419,29 @@ pub fn Bar.take(mut b: Bar, move m: Msg, mut out: Vec<Wish>) {
 }
 
 pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
+    if b.hear_check(n, mut out) { return }
     match move n {
+        .Quick { id, done } => {
+            if id != b.quick_id || !(b.phase is .Thinking) { return }
+            let Some(line) = b.quick else { return }
+            let said: str = line.clone()
+            b.quick = .None
+            if done {
+                b.phase = .Idle
+                b.reply = said.clone()
+                b.said = b.reply.len()
+                out.push(.Did { what: said })
+            } else { out.push(.Ask { text: b.question.clone(), manner: b.manner }) }
+        }
+        .Notes { notes } => b.panel.notes = move notes,
+        .Fresh => {
+            b.check_again = 0
+            if b.watching {
+                b.watching = false
+                out.push(.EndWatch)
+                if b.phase is .Idle && b.trouble.is_empty() { b.speak_up("The assistant started again, so nothing is being watched now.", mut out) }
+            }
+        }
         .Ready => {
             b.ears_ready = true
             if b.phase is .Loading { b.phase = .Idle }

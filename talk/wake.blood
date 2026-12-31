@@ -215,6 +215,7 @@ priv fn same_word(a: str, b: str) -> bool { a == b || (a.len() > 4 && b.len() > 
 
 /// How long a silence ends the sentence. A sentence that sounds finished needs less.
 pub fn pause_after(words: str) -> u64 {
+    if complete_command(words) { return 450 }
     let w: str = words.trim()
     if w.ends_with(".") || w.ends_with("!") || w.ends_with("?") { 650 } else { 1_000 }
 }

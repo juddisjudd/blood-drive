@@ -185,6 +185,12 @@ priv fn draw_drop(b: Bar, mut v: ui.View<Msg>) {
             }
             v.decorative()
         }
+        if b.watching && !(b.phase is .Listening) {
+            v.canvas("watch", ui.Size { w: DROP, h: DROP }) { mut c, _t =>
+                c.arc(ui.canvas.Pt.new(DROP - 10.0, DROP - 10.0), 1.75, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 3.5, ink: blood_paint.crimson() })
+            }
+            v.decorative()
+        }
         let size: f32 = if b.phase is .Listening || b.chat { 30.0 } else { LOGO }
         let mark = v.style(ui.Style { pad: ui.Insets.all((DROP - size) / 2.0), opacity: if b.phase is .Loading { 0.45 } else { 1.0 } })
         v.col("mark", ui.Box { style: mark, w: .Fill, h: .Fill }) { mut v =>

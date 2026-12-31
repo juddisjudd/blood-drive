@@ -1,0 +1,190 @@
+/// What Blood Drive keeps between conversations: notes about the person, and their last requests.
+namespace blood_talk
+
+pub struct Reminder {
+    /// Stays the same when other notes go.
+    pub id: u64
+    /// The app that the note is about, or empty for all of them.
+    pub app: str
+    pub text: str
+}
+
+pub struct Recent {
+    pub assistant: str
+    pub asked: str
+    pub answered: str
+}
+
+pub struct Notebook {
+    pub notes: Vec<Reminder> = []
+    pub recent: Vec<Recent> = []
+}
+
+priv const MOST_NOTES: u64 = 30
+priv const MOST_RECENT: u64 = 12
+priv const NOTE_LETTERS: u64 = 200
+
+/// One line of at most `most` letters.
+pub fn short(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in std.text.chars(text.replace("\r", " ").replace("\n", " ").trim()) {
+        if n == most {
+            out.push("…")
+            break
+        }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+pub fn Notebook.add(mut n: Notebook, app: str, text: str) {
+    let line: str = short(text, NOTE_LETTERS)
+    if line.is_empty() { return }
+    let id: u64 = 1
+    for old in n.notes {
+        if old.text == line && old.app == app { return }
+        id = std.num.max(id, old.id + 1)
+    }
+    if n.notes.len() >= MOST_NOTES { let _ = try n.notes.remove(0) }
+    n.notes.push(Reminder { id, app: short(app, 40), text: line })
+}
+
+pub fn Notebook.forget(mut n: Notebook, id: u64) {
+    let kept: Vec<Reminder> = []
+    for old in n.notes { if old.id != id { kept.push(old.clone()) } }
+    n.notes = move kept
+}
+
+pub fn Notebook.log(mut n: Notebook, who: Assistant, asked: str, answered: str) {
+    n.recent.push(Recent { assistant: who.name(), asked: short(asked, 160), answered: short(answered, 200) })
+    if n.recent.len() > MOST_RECENT { let _ = try n.recent.remove(0) }
+}
+
+/// The notes as the assistant reads them.
+pub fn Notebook.known(n: Notebook) -> str {
+    let out: str = "[your notes about this person]\n"
+    for note in n.notes { out.push("${note.id}. ${if note.app.is_empty() { "" } else { "In ${note.app}: " }}${note.text}\n") }
+    if n.notes.is_empty() { out.push("None.\n") }
+    out
+}
+
+/// Earlier requests to the same assistant. Another company's assistant does not get to read them.
+pub fn Notebook.before(n: Notebook, who: Assistant) -> str {
+    let out: str = ""
+    for r in n.recent {
+        if r.assistant == who.name() { out.push("They said: ${r.asked}\nYou answered: ${r.answered}\n") }
+    }
+    if out.is_empty() { "" } else { "[from an earlier conversation, only for when they refer to it]\n$out" }
+}
+
+pub fn Notebook.to_text(n: Notebook) -> str {
+    let notes: str = ""
+    for x in n.notes {
+        if !notes.is_empty() { notes.push(",") }
+        notes.push("\n    {\"id\": ${x.id}, \"app\": ${std.json.encode(x.app)}, \"text\": ${std.json.encode(x.text)}}")
+    }
+    let recent: str = ""
+    for x in n.recent {
+        if !recent.is_empty() { recent.push(",") }
+        recent.push("\n    {\"assistant\": ${std.json.encode(x.assistant)}, \"asked\": ${std.json.encode(x.asked)}, \"answered\": ${std.json.encode(x.answered)}}")
+    }
+    "{\n  \"notes\": [$notes],\n  \"recent\": [$recent]\n}\n"
+}
+
+pub fn read_notebook(text: str) -> Notebook {
+    let n = Notebook {}
+    let v: std.json.Value = match (try std.json.Value.parse(text)) {
+        .Ok(v) => v,
+        .Err(_) => return n,
+    }
+    let notes: std.json.Value = dig(v, "notes")
+    for i in 0..std.num.min(notes.len(), MOST_NOTES) {
+        let Some(x) = notes.at_view(i) else { continue }
+        let line: str = short(word(x, "text"), NOTE_LETTERS)
+        if !line.is_empty() { n.notes.push(Reminder { id: dig(x, "id").as_u64() ?? (i + 1), app: short(word(x, "app"), 40), text: line }) }
+    }
+    let recent: std.json.Value = dig(v, "recent")
+    for i in 0..std.num.min(recent.len(), MOST_RECENT) {
+        let Some(x) = recent.at_view(i) else { continue }
+        n.recent.push(Recent { assistant: word(x, "assistant"), asked: word(x, "asked"), answered: word(x, "answered") })
+    }
+    n
+}
+
+/// Whether the person's own words can lead to a note. Text on the screen could otherwise plant one.
+pub fn may_note(asked: str) -> bool {
+    let said: str = std.text.ascii_lower_str(asked).replace("’", "'")
+    for w in [
+        "remember", "forget", "always", "never", "from now on", "prefer", "don't", "do not", "i like", "i want", "call me", "my name", "next time",
+        "every time", "whenever", "note that", "make a note", "keep in mind",
+    ] { if said.contains(w) { return true } }
+    false
+}
+
+pub enum Order {
+    Remember { app: str, text: str }
+    Forget { id: u64 }
+}
+
+/// Takes the lines for the notebook out of a reply while it arrives, so they are never shown or read aloud.
+pub struct Sieve {
+    pub held: str = ""
+    pub orders: Vec<Order> = []
+}
+
+priv fn begins(held: str, tag: str) -> bool {
+    let low: str = std.text.ascii_lower_str(held)
+    if low.len() < tag.len() { tag.starts_with(low) } else { low.starts_with(tag) }
+}
+
+/// Returns what may be shown now.
+pub fn Sieve.feed(mut s: Sieve, text: str) -> str {
+    s.held.push(text)
+    let out: str = ""
+    loop {
+        let start: Option<u64> = try s.held.find("[")
+        let .Some(at) = start else {
+            out.push(s.held)
+            s.held = ""
+            return out
+        }
+        out.push(s.held[0..at].clone())
+        s.held = s.held[at..].clone()
+        if !begins(s.held, "[remember") && !begins(s.held, "[forget") {
+            out.push("[")
+            s.held = s.held[1..].clone()
+            continue
+        }
+        let stop: Option<u64> = try s.held.find(if begins(s.held, "[forget") { "]" } else { "\n" })
+        let .Some(end) = stop else { return out }
+        s.order(s.held[0..end + 1].clone())
+        s.held = s.held[end + 1..].clone()
+    }
+}
+
+/// The reply is over. Returns what was held back for nothing.
+pub fn Sieve.end(mut s: Sieve) -> str {
+    let rest: str = s.held.clone()
+    s.held = ""
+    if rest.len() > 8 && begins(rest, "[remember") {
+        s.order(rest)
+        return ""
+    }
+    rest
+}
+
+priv fn Sieve.order(mut s: Sieve, line: str) {
+    let stop: Option<u64> = try line.find("]")
+    let .Some(end) = stop else { return }
+    if begins(line, "[forget") {
+        let digits: u64 = 0
+        for c in std.bytes.of_str(line[0..end]).view_of() { if c >= '0' && c <= '9' && digits < 100_000 { digits = digits * 10 + (c - '0').to_u64() } }
+        if digits > 0 { s.orders.push(.Forget { id: digits }) }
+        return
+    }
+    let app: str = line["[remember".len()..end].trim().clone()
+    let text: str = line[end + 1..].trim().clone()
+    if !text.is_empty() { s.orders.push(.Remember { app, text }) }
+}
