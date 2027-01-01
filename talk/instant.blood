@@ -75,6 +75,13 @@ pub fn instant(text: str) -> Option<Instant> {
         "reset zoom" | "reset the zoom" => one("zoom-reset", "Normal size."),
         "volume up" | "turn up the volume" | "turn the volume up" | "turn it up" | "louder" => one("volume-up", "Louder."),
         "volume down" | "turn down the volume" | "turn the volume down" | "turn it down" | "quieter" => one("volume-down", "Quieter."),
+        "mute" | "unmute" | "mute volume" | "unmute volume" | "mute the volume" | "unmute the volume" => one("volume-mute", "Toggled mute."),
+        "play" | "pause" | "play pause" | "pause playback" | "resume playback" | "pause music" | "play music" => one("media-play", "Toggled playback."),
+        "next track" | "next song" | "skip track" | "skip song" | "skip this song" => one("media-next", "Next track."),
+        "previous track" | "previous song" | "last song" | "last track" => one("media-prev", "Previous track."),
+        "minimize" | "minimize window" | "minimize this window" => one("minimize", "Minimized."),
+        "maximize" | "maximize window" | "maximize this window" => one("maximize", "Maximized."),
+        "switch window" | "next window" | "other window" | "switch windows" => one("switch-window", "Switched window."),
         _ => open_command(trimmed),
     }
 }

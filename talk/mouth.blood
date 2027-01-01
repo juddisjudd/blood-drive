@@ -66,6 +66,7 @@ pub shareable extern service Sound {
     fn reset(sound: u64) -> u32 = "waveOutReset"
     fn alloc(bytes: u64) -> u64 = "CoTaskMemAlloc"
     fn free(block: u64) = "CoTaskMemFree"
+    fn copy_bytes(to: Option<RawPtr>, @ptr src: [u8], bytes: std.ffi.CSize) -> Option<RawPtr> = "memcpy"
 }
 
 priv const SOUND_HEADER: u32 = 48
@@ -112,8 +113,7 @@ pub fn Player.play(mut p: Player, wav: [u8]) -> bool needs { Sound, std.Unsafe }
     let block: u64 = Sound.alloc(SOUND_HEADER.to_u64() + length)
     if block == 0 { return false }
     let data: u64 = block + SOUND_HEADER.to_u64()
-    let to = std.ffi.MutPtr.from_raw<u8>(data)
-    for i in 0..length { to.write_at(i, wav[start + i]) }
+    let _ = Sound.copy_bytes(RawPtr.of(data), wav[start..], std.ffi.CSize.from_u64(length))
     std.ffi.MutPtr.from_raw<WaveHeader>(block).write_at(0, WaveHeader { data, length: length.to_u32(), recorded: 0, user: 0, flags: 0, loops: 0, next: 0, reserved: 0 })
     let _ = Sound.prepare(p.handle, block, SOUND_HEADER)
     let _ = Sound.write(p.handle, block, SOUND_HEADER)
@@ -122,12 +122,18 @@ pub fn Player.play(mut p: Player, wav: [u8]) -> bool needs { Sound, std.Unsafe }
 }
 
 pub fn Player.clear_finished(mut p: Player) needs { Sound, std.Unsafe } {
-    while !p.blocks.is_empty() {
-        let block: u64 = p.blocks[0]
-        if (std.ffi.Ptr.from_raw<WaveHeader>(block).read().flags & SOUND_DONE) == 0 { return }
+    let keep_from: u64 = 0
+    while keep_from < p.blocks.len() {
+        let block: u64 = p.blocks[keep_from]
+        if (std.ffi.Ptr.from_raw<WaveHeader>(block).read().flags & SOUND_DONE) == 0 { break }
         let _ = Sound.unprepare(p.handle, block, SOUND_HEADER)
         Sound.free(block)
-        let _ = try p.blocks.remove(0)
+        keep_from += 1
+    }
+    if keep_from > 0 {
+        let rest: Vec<u64> = []
+        for i in keep_from..p.blocks.len() { rest.push(p.blocks[i]) }
+        p.blocks = move rest
     }
 }
 
@@ -206,9 +212,9 @@ pub fn drop_hushed(move cues: Vec<MouthCue>) -> Vec<MouthCue> {
 }
 
 /// Makes the sound of one text. Returns nothing when a cue arrived that ends it, or when it failed.
-priv fn make_sound(folder: str, voice: VoiceChoice, text: str, mut waiting: Vec<MouthCue>, cues: std.sync.Channel<MouthCue>) -> Option<Vec<u8>>
+priv fn make_sound(folder: str, slot: u64, voice: VoiceChoice, text: str, mut waiting: Vec<MouthCue>, cues: std.sync.Channel<MouthCue>) -> Option<Vec<u8>>
     needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let out: str = "$folder\\speech.wav"
+    let out: str = "$folder\\speech_${slot % 2}.wav"
     let child: std.sys.IoChild = std.sys.spawn_io(voice_command(folder, out, voice, text), std.sys.SpawnOptions.piped())?
     defer child.abort()
     while child.wait_within(10_000_000)? is .None {
@@ -220,7 +226,7 @@ priv fn make_sound(folder: str, voice: VoiceChoice, text: str, mut waiting: Vec<
     }
     if !std.sys.Fs.exists(out)? { return .None }
     let wav: Vec<u8> = std.sys.Fs.read(out)?
-    std.sys.Fs.remove(out)?
+    let _ = try std.sys.Fs.remove(out)
     .Some(wav)
 }
 
@@ -230,6 +236,7 @@ pub fn run_mouth(cues: std.sync.Channel<MouthCue>, news: std.sync.Channel<News>,
     let player = Player {}
     let waiting: Vec<MouthCue> = []
     let talking: bool = false
+    let slot: u64 = 0
     loop {
         if waiting.is_empty() {
             match cues.recv_timeout(if talking { 60_000_000 } else { 500_000_000 }) {
@@ -247,7 +254,17 @@ pub fn run_mouth(cues: std.sync.Channel<MouthCue>, news: std.sync.Channel<News>,
         }
         while cues.try_recv() is .Ok(cue) { waiting.push(move cue) }
         waiting = drop_hushed(move waiting)
-        match waiting.remove(0) ?? MouthCue.Hush {
+        let next_cue: MouthCue = MouthCue.Hush
+        let rest: Vec<MouthCue> = []
+        let first_taken: bool = false
+        for c in move waiting {
+            if !first_taken {
+                next_cue = move c
+                first_taken = true
+            } else { rest.push(move c) }
+        }
+        waiting = move rest
+        match move next_cue {
             .Say { text } => {
                 if !talking {
                     talking = true
@@ -257,7 +274,8 @@ pub fn run_mouth(cues: std.sync.Channel<MouthCue>, news: std.sync.Channel<News>,
                 let cut: bool = false
                 if choice.natural && voice_installed(folder) {
                     let before: u64 = waiting.len()
-                    match (try make_sound(folder, choice, text, mut waiting, cues)) {
+                    slot += 1
+                    match (try make_sound(folder, slot, choice, text, mut waiting, cues)) {
                         .Ok(sound) => made = move sound,
                         .Err(_) => (),
                     }
@@ -265,8 +283,8 @@ pub fn run_mouth(cues: std.sync.Channel<MouthCue>, news: std.sync.Channel<News>,
                 }
                 if made is .Some(wav) { let _ = player.play(wav.view_of()) } else if !cut { m.say(text, SPEAK_NEXT) }
             }
-            .Use { voice } => {
-                choice = voice
+            .Use { voice: next_voice } => {
+                choice = next_voice
                 let _ = m.object != 0 && Voice.set_rate(method(m.object, SET_RATE), m.object, windows_rate(choice.pace)) == 0
             }
             .Hush => {

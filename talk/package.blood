@@ -12,7 +12,7 @@ Package {
         symbols: [
             "transcribe_*",
             "waveInOpen", "waveInClose", "waveInPrepareHeader", "waveInUnprepareHeader",
-            "waveInAddBuffer", "waveInStart", "waveInReset",
+            "waveInAddBuffer", "waveInStart", "waveInReset", "waveInGetNumDevs", "waveInGetDevCapsW",
             "waveOutOpen", "waveOutClose", "waveOutPrepareHeader", "waveOutUnprepareHeader", "waveOutWrite", "waveOutReset",
             "CoCreateInstance", "CoTaskMemAlloc", "CoTaskMemFree", "CoInitializeEx",
             "GetAsyncKeyState", "GetForegroundWindow", "ShowWindow", "IsIconic", "SetForegroundWindow", "GetWindowThreadProcessId",
@@ -22,6 +22,9 @@ Package {
             "RegisterWindowMessageW", "GetModuleHandleW", "LoadImageW", "DestroyIcon", "Shell_NotifyIconW", "ShellExecuteW", "CreatePopupMenu", "AppendMenuW",
             "DestroyMenu", "TrackPopupMenu", "GetCursorPos", "RegSetKeyValueW", "RegDeleteKeyValueW", "RegGetValueW", "blood_drive_tray_message",
             "MonitorFromPoint", "GetMonitorInfoW", "GetDpiForMonitor", "WindowFromPoint",
+            "LoadLibraryW", "FreeLibrary", "GetSystemInfo",
+            "OpenClipboard", "EmptyClipboard", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "SetClipboardData", "CloseClipboard",
+            "memcpy",
             "@indirect",
         ]
         windows: Link {

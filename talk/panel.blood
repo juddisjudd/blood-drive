@@ -40,12 +40,22 @@ pub struct Panel {
     /// Whether the list of models is open.
     pub choosing: bool = false
     /// Which assistants are on this PC, in the order of `assistants`.
-    pub found: Vec<bool> = [true, false, false]
+    pub found: Vec<bool> = [true, false, false, true]
     pub models: Vec<ModelName> = []
     /// The model in use.
     pub current: str = ""
     /// What the person typed to find a model.
     pub filter: ui.TextField = ui.TextField {}
+    /// Editable endpoint URL for the Local OpenAI-compatible server.
+    pub local_url: ui.TextField = ui.TextField {}
+    /// Optional API key for the Local server.
+    pub local_key: ui.TextField = ui.TextField {}
+    /// Editable custom wake phrase.
+    pub wake_phrase: ui.TextField = ui.TextField {}
+    /// Detected Windows microphones.
+    pub mics: Vec<str> = []
+    /// Whether Vulkan GPU acceleration is available on this PC.
+    pub has_vulkan: bool = false
     pub startup: bool = false
     pub notes: Vec<Reminder> = []
     /// Whether "Forget all" or "Clear" was pressed once.
@@ -61,6 +71,17 @@ pub enum PanelMsg {
     Choose
     Model { id: str }
     Filter { change: ui.FieldChange }
+    LocalPreset { url: str }
+    LocalUrl { change: ui.FieldChange }
+    LocalKey { change: ui.FieldChange }
+    LocalConnect
+    CompactScreenshots
+    SafetyMode { mode: str }
+    PttKey { id: str }
+    Mic { name: str }
+    SpeechGpu
+    WakePhrase { change: ui.FieldChange }
+    WakePhraseApply
     Startup
     Wake
     Follow
@@ -118,6 +139,57 @@ pub fn Bar.change(mut b: Bar, move m: PanelMsg, mut out: Vec<Wish>) {
         .Filter { change } => {
             let _ = b.panel.filter.apply_change(change)
             return
+        }
+        .LocalPreset { url } => {
+            b.settings.local_url = url.clone()
+            b.panel.local_url.set(url)
+            b.settings.models[Assistant.Local.index()] = ""
+            b.panel.models.clear()
+            b.panel.current = ""
+            b.panel.choosing = false
+            b.change_assistant(mut out)
+        }
+        .LocalUrl { change } => {
+            let _ = b.panel.local_url.apply_change(change)
+            return
+        }
+        .LocalKey { change } => {
+            let _ = b.panel.local_key.apply_change(change)
+            return
+        }
+        .LocalConnect => {
+            if normalize_local_url(b.panel.local_url.value) is .Some(clean) {
+                b.settings.local_url = clean.clone()
+                b.panel.local_url.set(clean)
+            }
+            b.settings.local_key = b.panel.local_key.value.trim().clone()
+            b.panel.models.clear()
+            b.panel.current = ""
+            b.panel.choosing = false
+            b.change_assistant(mut out)
+        }
+        .CompactScreenshots => b.settings.compact_screenshots = !b.settings.compact_screenshots,
+        .SafetyMode { mode } => if mode == "look" || mode == "guarded" || mode == "strict" {
+            b.settings.safety_mode = mode
+        },
+        .PttKey { id } => {
+            for k in ptt_keys() { if k.id == id { b.settings.ptt_key = k.id.clone() } }
+        }
+        .Mic { name } => {
+            b.settings.mic_device = name
+            out.push(.UseMic)
+        }
+        .SpeechGpu => b.settings.speech_gpu = !b.settings.speech_gpu,
+        .WakePhrase { change } => {
+            let _ = b.panel.wake_phrase.apply_change(change)
+            return
+        }
+        .WakePhraseApply => {
+            let clean: str = b.panel.wake_phrase.value.trim().clone()
+            if clean.len() < 4 || clean.len() > 40 { return }
+            b.settings.wake_phrase = clean.clone()
+            b.settings.habit = Habit { phrase: clean, level: b.settings.habit.level }
+            out.push(.UseWake)
         }
         .Startup => {
             b.panel.startup = !b.panel.startup
@@ -344,22 +416,92 @@ priv fn page_tab(mut v: ui.View<Msg>, name: str, on: bool, news: bool, move msg:
 
 priv fn draw_assistant(b: Bar, mut v: ui.View<Msg>) {
     group(mut v, "assistants") { mut v =>
-        for i in 0..3 {
-            let a: Assistant = assistants()[i]
-            let found: bool = b.panel.found[i]
+        let all: [Assistant; 4] = assistants()
+        for i in 0..4 {
+            let a: Assistant = all[i]
+            let found: bool = i < b.panel.found.len() && b.panel.found[i]
             if i > 0 { line(mut v, "line$i") }
-            choice(mut v, a.name(), a.name(), if found { "" } else { "Not installed" }, a == b.settings.assistant, found, .Panel { change: .Assistant { pick: a } })
+            let detail: str = if a is .Local { "Ollama, llama.cpp, vLLM, LM Studio" } else if found { "" } else { "Not installed" }
+            choice(mut v, a.name(), a.name(), detail, a == b.settings.assistant, found, .Panel { change: .Assistant { pick: a } })
         }
         line(mut v, "line-model")
         draw_model(b, mut v)
     }
-    note(mut v, "note", b.settings.assistant.note())
+    if b.settings.assistant is .Local {
+        v.spacer("space-local", .Fill, .Fixed { pt: 4.0 })
+        draw_local_server(b, mut v)
+    }
+    v.spacer("space-perf", .Fill, .Fixed { pt: 4.0 })
+    group(mut v, "screen-size") { mut v =>
+        toggle(mut v, "compact", "Smaller screenshots for faster turns (1024 px)", b.settings.compact_screenshots, .Panel { change: .CompactScreenshots })
+    }
+    let privacy_note: str = if b.settings.assistant is .Local {
+        if is_loopback_url(b.settings.local_url) { "Your requests and pictures stay on this PC." }
+        else { "Your requests and pictures go to ${b.settings.local_url}." }
+    } else { b.settings.assistant.note() }
+    note(mut v, "note", privacy_note)
+}
+
+priv fn draw_local_server(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "local-server") { mut v =>
+        setting(mut v, "presets", "Server") { mut v =>
+            for p in local_presets() {
+                chip(mut v, p.name, p.name, b.settings.local_url == p.url, .Panel { change: .LocalPreset { url: p.url.clone() } })
+            }
+        }
+        line(mut v, "line-url")
+        v.row("url-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 8.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+            let box = v.style(ui.Style {
+                bg: .Some(blood_paint.ground()), color: .Some(blood_paint.bright()), radius: 7.0, pad: ui.Insets.xy(10.0, 8.0),
+                border_w: 1.0, border: .Some(blood_paint.rim()), caret_ink: .Some(blood_paint.crimson()), font: ui.Font { size_pt: 13.0, face: blood_paint.REGULAR },
+            })
+            v.text_field("url", "http://127.0.0.1:11434/v1", b.panel.local_url, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: box }) { move change => .Panel { change: .LocalUrl { change } } }
+            push_button(mut v, "connect", "Connect", true, .Panel { change: .LocalConnect })
+        }
+        line(mut v, "line-key")
+        v.row("key-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 8.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+            let box = v.style(ui.Style {
+                bg: .Some(blood_paint.ground()), color: .Some(blood_paint.bright()), radius: 7.0, pad: ui.Insets.xy(10.0, 8.0),
+                border_w: 1.0, border: .Some(blood_paint.rim()), caret_ink: .Some(blood_paint.crimson()), font: ui.Font { size_pt: 13.0, face: blood_paint.REGULAR },
+            })
+            v.text_field("api-key", "API key (optional)", b.panel.local_key, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: box }) { move change => .Panel { change: .LocalKey { change } } }
+        }
+    }
 }
 
 priv fn draw_listening(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "ptt-rows") { mut v =>
+        setting(mut v, "ptt", "Talk key") { mut v =>
+            for k in ptt_keys() {
+                chip(mut v, k.id, k.name, b.settings.ptt_key == k.id, .Panel { change: .PttKey { id: k.id.clone() } })
+            }
+        }
+        line(mut v, "line-gpu")
+        toggle(mut v, "speech-gpu", if b.panel.has_vulkan { "Use GPU for speech recognition (restart to apply)" } else { "Use GPU for speech recognition (Vulkan not found)" }, b.settings.speech_gpu, .Panel { change: .SpeechGpu })
+    }
+    note(mut v, "shortcut-note", "Press Ctrl+Alt+Space anywhere to type a request.")
+    v.spacer("space-mic", .Fill, .Fixed { pt: 4.0 })
+    group(mut v, "mic-rows") { mut v =>
+        choice(mut v, "mic-default", "Windows default microphone", "", b.settings.mic_device.is_empty(), true, .Panel { change: .Mic { name: "" } })
+        for i in 0..b.panel.mics.len() {
+            line(mut v, "line-mic$i")
+            let name: str = b.panel.mics[i]
+            choice(mut v, "mic$i", name, "", b.settings.mic_device == name, true, .Panel { change: .Mic { name: name.clone() } })
+        }
+    }
+    v.spacer("space-wake", .Fill, .Fixed { pt: 4.0 })
     group(mut v, "wake-rows") { mut v =>
-        toggle(mut v, "wake", "Listen for \"Hey Blood Drive\"", b.settings.wake, .Panel { change: .Wake })
+        toggle(mut v, "wake", "Listen for \"${b.settings.wake_phrase}\"", b.settings.wake, .Panel { change: .Wake })
         if b.settings.wake {
+            line(mut v, "line-phrase")
+            v.row("phrase-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 8.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+                let box = v.style(ui.Style {
+                    bg: .Some(blood_paint.ground()), color: .Some(blood_paint.bright()), radius: 7.0, pad: ui.Insets.xy(10.0, 8.0),
+                    border_w: 1.0, border: .Some(blood_paint.rim()), caret_ink: .Some(blood_paint.crimson()), font: ui.Font { size_pt: 13.0, face: blood_paint.REGULAR },
+                })
+                v.text_field("phrase", "Wake phrase…", b.panel.wake_phrase, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: box }) { move change => .Panel { change: .WakePhrase { change } } }
+                push_button(mut v, "apply-phrase", "Apply", false, .Panel { change: .WakePhraseApply })
+            }
             line(mut v, "line-lesson")
             draw_lesson(b, mut v)
         }
@@ -429,6 +571,20 @@ priv fn note_row(mut v: ui.View<Msg>, n: Reminder) {
 }
 
 priv fn draw_privacy(b: Bar, mut v: ui.View<Msg>) {
+    group(mut v, "safety") { mut v =>
+        setting(mut v, "mode", "Safety mode") { mut v =>
+            for (name, id) in [("Look only", "look"), ("Guarded", "guarded"), ("Strict", "strict")] {
+                segment(mut v, id, name, b.settings.safety_mode == id, .Panel { change: .SafetyMode { mode: id.clone() } })
+            }
+        }
+    }
+    let mode_note: str = match b.settings.safety_mode {
+        "look" => "Blood Drive can look at your screen and point, but never clicks or types.",
+        "strict" => "Asks for approval before every click, key press, or app launch.",
+        _ => "Asks before sending, buying, deleting, typing secrets, or using a terminal.",
+    }
+    note(mut v, "mode-note", mode_note)
+    v.spacer("space-mode", .Fill, .Fixed { pt: 4.0 })
     group(mut v, "areas") { mut v =>
         for i in 0..b.settings.private_areas.len() {
             v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -563,6 +719,17 @@ priv fn segment(mut v: ui.View<Msg>, key: str, name: str, on: bool, move msg: Ms
         font: ui.Font.aligned(13.0, blood_paint.MEDIUM, .Center),
     })
     v.button_box(key, name, .Fixed { pt: 76.0 }, .Fixed { pt: 28.0 }, face, move msg)
+    v.describe_radio(on)
+}
+
+priv fn chip(mut v: ui.View<Msg>, key: str, name: str, on: bool, move msg: Msg) {
+    let w: f32 = std.num.max(std.f32.ceil(width_of(name, 12.5) + 20.0), 42.0)
+    let face = v.style(ui.Style {
+        bg: .Some(if on { blood_paint.lifted() } else { ui.Color.clear() }), radius: 7.0,
+        color: .Some(if on { blood_paint.bright() } else { blood_paint.quiet() }), hover_color: .Some(blood_paint.bright()),
+        font: ui.Font.aligned(12.5, blood_paint.MEDIUM, .Center),
+    })
+    v.button_box(key, name, .Fixed { pt: w }, .Fixed { pt: 28.0 }, face, move msg)
     v.describe_radio(on)
 }
 
@@ -704,7 +871,7 @@ priv fn draw_lesson(b: Bar, mut v: ui.View<Msg>) {
         match b.panel.lesson {
             .Some(l) => {
                 v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                    v.text("ask", "Say \"Hey Blood Drive\"", v.style(name_style(true)))
+                    v.text("ask", "Say \"${b.settings.wake_phrase}\"", v.style(name_style(true)))
                     v.describe_live_polite()
                     if l.heard.is_empty() { v.text("count", "${l.done} of $LESSONS", quiet) }
                         else { v.text("heard", "Heard \"${one_line(l.heard)}\". Try again.", v.style(blood_paint.text(blood_paint.amber(), 12.5, blood_paint.REGULAR))) }

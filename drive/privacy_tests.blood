@@ -1,10 +1,10 @@
 namespace blood_drive
 
 test "private areas are read from the app's settings" {
-    let c: Care = parse_care("{\"assistant\":\"Claude\",\"activity_log\":true,\"private_areas\":[[-100,0,50,40]]}")?
-    assert c.log && c.hidden.len() == 1 && c.hidden[0] == Rect { left: -100, top: 0, right: 50, bottom: 40 }
+    let c: Care = parse_care("{\"assistant\":\"Claude\",\"mode\":\"strict\",\"max_edge\":1024,\"activity_log\":true,\"private_areas\":[[-100,0,50,40]]}")?
+    assert c.log && c.mode == .Some(.Strict) && c.max_edge == 1024 && c.hidden.len() == 1 && c.hidden[0] == Rect { left: -100, top: 0, right: 50, bottom: 40 }
     let none: Care = parse_care("{}")?
-    assert !none.log && none.hidden.is_empty()
+    assert !none.log && none.mode is .None && none.max_edge == MAX_EDGE && none.hidden.is_empty()
 }
 
 test "settings that cannot be read stop the work" {

@@ -101,7 +101,7 @@ pub enum BrainCue {
     Remember { on: bool }
     Interrupt
     /// Starts again with another assistant or model.
-    Use { assistant: Assistant, model: str }
+    Use { assistant: Assistant, model: str, local_url: str, local_key: str }
     Quit
 }
 
@@ -269,6 +269,8 @@ pub struct Launch {
     pub home: str
     /// An empty folder, so an assistant finds no project there.
     pub folder: str
+    /// System32 folder for curl.exe.
+    pub tools: str = ""
     /// The environment for OpenCode, with its tools turned off.
     pub opencode_env: Vec<str>
     pub notebook: str
@@ -292,7 +294,7 @@ priv fn command(assistant: Assistant, model: str, l: Launch) -> std.sys.Command 
     c
 }
 
-priv enum Next { Quit, Restart, Changed { assistant: Assistant, model: str } }
+pub enum Next { Quit, Restart, Changed { assistant: Assistant, model: str, local_url: str, local_key: str } }
 
 /// What the assistant is told besides the request, and what is kept from its answers.
 pub struct Mind {
@@ -393,7 +395,7 @@ pub fn Mind.hear(mut m: Mind, who: Assistant, move n: News) -> (Vec<News>, bool)
     (out, changed)
 }
 
-priv fn Mind.save(m: Mind, l: Launch, news: std.sync.Channel<News>) needs { std.sys.Fs } {
+pub fn Mind.save(m: Mind, l: Launch, news: std.sync.Channel<News>) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.write_atomic(l.notebook, std.bytes.of_str(m.notebook.to_text()).view_of())
     let _ = news.try_send(.Notes { notes: m.notebook.notes.clone() })
 }
@@ -403,12 +405,12 @@ pub fn Mind.did_this(mut m: Mind, what: str) {
     if m.did.len() > 6 { let _ = try m.did.remove(0) }
 }
 
-priv fn Mind.drop_note(mut m: Mind, id: u64) {
+pub fn Mind.drop_note(mut m: Mind, id: u64) {
     m.notebook.forget(id)
     m.stale = true
 }
 
-priv fn Mind.wipe(mut m: Mind) {
+pub fn Mind.wipe(mut m: Mind) {
     m.notebook = Notebook {}
     m.memory = Memory {}
     m.did.clear()
@@ -417,25 +419,34 @@ priv fn Mind.wipe(mut m: Mind) {
 
 /// Keeps one conversation running. Starts it early, so the first answer is quick.
 pub fn run_brain(
-    cues: std.sync.Channel<BrainCue>, news: std.sync.Channel<News>, l: Launch, assistant: Assistant, model: str, remember: bool,
+    cues: std.sync.Channel<BrainCue>, news: std.sync.Channel<News>, l: Launch, assistant: Assistant, model: str, local_url: str, local_key: str, remember: bool,
 ) needs { std.sys.Process, std.sys.Fs } {
     let who: Assistant = assistant
     let which: str = model.clone()
+    let endpoint: str = local_url.clone()
+    let key: str = local_key.clone()
     let waiting: Vec<(str, str)> = []
     let saved: Option<str> = try std.sys.Fs.read_text(l.notebook)
     let mind = Mind { remember, notebook: read_notebook(saved ?? "") }
     let _ = news.try_send(.Notes { notes: mind.notebook.notes.clone() })
     loop {
         let _ = news.try_send(.Fresh)
-        match (try converse(cues, news, l, who, which, mut waiting, mut mind)) {
+        let outcome: Result<Next, std.sys.IoError> = if who is .Local {
+            .Ok(converse_local(cues, news, l, which, endpoint, key, mut waiting, mut mind))
+        } else {
+            try converse(cues, news, l, who, which, endpoint, key, mut waiting, mut mind)
+        }
+        match outcome {
             .Ok(next) => match next {
                 .Quit => return,
                 .Restart => (),
-                .Changed { assistant, model } => {
+                .Changed { assistant: next_who, model: next_model, local_url: next_url, local_key: next_key } => {
                     // Another company's assistant does not get to read what was said to this one.
-                    if assistant != who { mind.memory = Memory {} }
-                    who = assistant
-                    which = model
+                    if next_who != who { mind.memory = Memory {} }
+                    who = next_who
+                    which = next_model
+                    endpoint = next_url
+                    key = next_key
                     continue
                 }
             },
@@ -462,10 +473,12 @@ pub fn run_brain(
                     mind.wipe()
                     mind.save(l, news)
                 }
-                .Use { assistant, model } => {
-                    if assistant != who { mind.memory = Memory {} }
-                    who = assistant
-                    which = model
+                .Use { assistant: next_who, model: next_model, local_url: next_url, local_key: next_key } => {
+                    if next_who != who { mind.memory = Memory {} }
+                    who = next_who
+                    which = next_model
+                    endpoint = next_url
+                    key = next_key
                     again = true
                 }
             }
@@ -479,7 +492,7 @@ priv fn send_all(mut child: std.sys.IoChild, mut out: Vec<str>) fails { std.sys.
 }
 
 priv fn converse(
-    cues: std.sync.Channel<BrainCue>, news: std.sync.Channel<News>, l: Launch, assistant: Assistant, model: str, mut waiting: Vec<(str, str)>, mut mind: Mind,
+    cues: std.sync.Channel<BrainCue>, news: std.sync.Channel<News>, l: Launch, assistant: Assistant, model: str, local_url: str, local_key: str, mut waiting: Vec<(str, str)>, mut mind: Mind,
 ) -> Next needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let child: std.sys.IoChild = std.sys.spawn_io(command(assistant, model, l), std.sys.SpawnOptions.piped())?
     defer child.abort()
@@ -523,13 +536,15 @@ priv fn converse(
                         mind.wipe()
                         mind.save(l, news)
                         // The running assistant would still know everything.
-                        return .Changed { assistant, model: model.clone() }
+                        return .Changed { assistant, model: model.clone(), local_url: local_url.clone(), local_key: local_key.clone() }
                     }
                     .Interrupt => if owed > 0 && !stopped {
                         link.interrupt(mut out)
                         stopped = true
                     },
-                    .Use { assistant, model } => return .Changed { assistant, model },
+                    .Use { assistant: next_who, model: next_model, local_url: next_url, local_key: next_key } => {
+                        return .Changed { assistant: next_who, model: next_model, local_url: next_url, local_key: next_key }
+                    }
                     .Quit => return .Quit,
                 },
                 .Err(_) => break,

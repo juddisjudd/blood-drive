@@ -99,6 +99,8 @@ pub struct WatchArgs {
 
 pub struct Desk {
     pub mode: Mode
+    /// True when --mode was passed explicitly on the command line.
+    pub cli_mode: bool = false
     pub reader: Reader
     pub view: Option<View>
     pub made: u64
@@ -106,9 +108,28 @@ pub struct Desk {
     /// The folder with the app's settings, and what they say about privacy.
     pub home: str
     pub care: Care = Care {}
+    /// Cached Start menu apps and when they were read.
+    pub apps: Vec<App> = []
+    pub apps_at: u64 = 0
     /// Whether the Blood Drive app started this server and can be called back.
     pub app: bool = false
     pub watched: Option<Watched> = .None
+}
+
+priv fn Desk.effective_mode(d: Desk) -> Mode {
+    if !d.cli_mode && d.app {
+        if d.care.mode is .Some(m) { return m }
+    }
+    d.mode
+}
+
+priv fn Desk.start_apps(mut d: Desk) -> Vec<App> needs { Win, Com, std.Unsafe } {
+    let now: u64 = Win.tick()
+    if d.apps.is_empty() || now > d.apps_at + 120_000 {
+        d.apps = start_menu()
+        d.apps_at = now
+    }
+    d.apps.clone()
 }
 
 priv fn say(why: str) -> Failed { Failed { why: why.clone() } }
@@ -125,14 +146,14 @@ priv fn Desk.show(mut d: Desk, area: Rect, note: str) -> mcp.Tool.Result needs {
     d.care = read_care(d.home)?
     let front: u64 = Win.foreground()
     let (pixels, hidden) = safe_capture(area, d.care.hidden)?
-    let picture: Size = fit(Size { w: area.width().to_u32(), h: area.height().to_u32() })
-    let jpeg: Vec<u8> = encode(pixels, area, picture)?
+    let picture: Size = fit_with(Size { w: area.width().to_u32(), h: area.height().to_u32() }, d.care.max_edge, d.care.max_pixels())
+    let jpeg: Vec<u8> = encode(pixels.view_of(), area, picture)?
     d.made += 1
     let text: str = "${note}View ${d.made}: ${picture.w}x${picture.h} pixels. Front window: ${app_of(front)} \"${d.shown_title(area_of(front), title_of(front))}\"."
     if hidden > 0 { text.push(" $hidden protected window(s) are painted black.") }
     if touches_hidden(d.care.hidden, area) { text.push(" The person keeps a part of the screen private. It is black, and you cannot use it.") }
     d.note("took a picture of the screen")
-    d.view = .Some(View { id: d.made, source: area, picture, pixels, front, mode: d.mode })
+    d.view = .Some(View { id: d.made, source: area, picture, pixels, front, mode: d.effective_mode() })
     mcp.Tool.Result {
         content: [
             .Text(text),
@@ -166,8 +187,8 @@ priv fn Desk.look_watched(mut d: Desk, l: Lines) -> mcp.Tool.Result needs { Win,
         }
     }
     let (pixels, area) = shot
-    let picture: Size = fit(Size { w: area.width().to_u32(), h: area.height().to_u32() })
-    let jpeg: Vec<u8> = encode(pixels, area, picture)?
+    let picture: Size = fit_with(Size { w: area.width().to_u32(), h: area.height().to_u32() }, d.care.max_edge, d.care.max_pixels())
+    let jpeg: Vec<u8> = encode(pixels.view_of(), area, picture)?
     let text: str = "The watched window now, ${app_of(w.window)} \"${d.shown_title(area_of(w.window), title_of(w.window))}\". $state You cannot click in this picture. Call look first if you have to act."
     d.note("took a picture of the watched window, ${app_of(w.window)}")
     if !over.is_empty() { d.watched = .None }
@@ -236,7 +257,7 @@ priv fn Desk.controls(d: Desk, args: ControlsArgs) -> str needs { Win, Com, std.
 }
 
 priv fn Desk.status(d: Desk) -> str needs { Win } {
-    let out: str = "Blood Drive ${blood_paint.VERSION}, ${d.mode.name()} mode.\nScreens:\n"
+    let out: str = "Blood Drive ${blood_paint.VERSION}, ${d.effective_mode().name()} mode.\nScreens:\n"
     for s in screens() {
         let tag: str = if s.primary { " (primary)" } else { "" }
         out.push("  ${s.index}: ${s.area.width()}x${s.area.height()}$tag\n")
@@ -293,12 +314,18 @@ priv fn Desk.act(mut d: Desk, l: Lines, args: ActArgs) -> mcp.Tool.Result needs 
         let _ = d.look(LookArgs {})?
         view = d.made
     }
+    let effective: Mode = d.effective_mode()
+    let has_open: bool = false
+    for s in args.steps { if s.action == "open" && s.app is .Some(_) { has_open = true } }
+    let cached_apps: Vec<App> = if has_open { d.start_apps() } else { [] }
     let area: Rect = match d.view {
         .Some(v) => {
             if view != v.id { fail say("view $view is old. The latest is ${v.id}. Nothing was sent") }
-            if v.mode is .Look { fail say("Blood Drive is in look mode, so it cannot send input") }
+            if effective is .Look { fail say("Blood Drive is in look mode, so it cannot send input") }
             let hands: Hands = Hands.take(v.front, d.past)?
+            hands.mode = effective
             hands.private = d.care.hidden.clone()
+            hands.apps = move cached_apps
             l.tell(.Screen { area: screen_of(v.source) })
             l.tell(.Working { on: true })
             defer l.tell(.Working { on: false })
@@ -410,7 +437,7 @@ priv fn doctor(d: Desk) -> u8 needs { std.sys.Stdio, Win } fails { std.sys.IoErr
             let (pixels, _) = safe_capture(s.area, [])?
             let t1: u64 = Win.tick()
             let picture: Size = fit(Size { w: s.area.width().to_u32(), h: s.area.height().to_u32() })
-            let jpeg: Vec<u8> = encode(pixels, s.area, picture)?
+            let jpeg: Vec<u8> = encode(pixels.view_of(), s.area, picture)?
             let t2: u64 = Win.tick()
             out.push("screen ${s.index}: ${s.area.width()}x${s.area.height()} -> ${picture.w}x${picture.h}, capture ${t1 - t0} ms, encode ${t2 - t1} ms, ${jpeg.len() / 1024} KB\n")
         } catch {
@@ -458,6 +485,7 @@ With no command, serves MCP on stdin and stdout."
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let mode: Mode = .Guarded
+    let cli_mode: bool = false
     let check: bool = false
     let demo: bool = false
     let app: bool = false
@@ -487,6 +515,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             demo = true
         } else if args[i] == "--mode" && i + 1 < args.len() && Mode.parse(args[i + 1]) is .Some(m) {
             mode = m
+            cli_mode = true
             i += 1
         } else {
             std.sys.Stdio.eprintln(USAGE)
@@ -504,7 +533,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
                 let server = fork {
                     let stuck: bool = false
                     let done: u8 = if demo { rehearse(lines) } else {
-                        let desk = Desk { mode, reader: Reader.start(), view: .None, made: 0, home: home.clone(), past: Past {}, app }
+                        let desk = Desk { mode, cli_mode, reader: Reader.start(), view: .None, made: 0, home: home.clone(), past: Past {}, app }
                         let result: u8 = serve(mut desk, lines)
                         stuck = desk.past.stuck
                         result

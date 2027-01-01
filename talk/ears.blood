@@ -43,6 +43,8 @@ pub shareable extern service Mic {
     fn add(mic: u64, header: u64, bytes: u32) -> u32 = "waveInAddBuffer"
     fn start(mic: u64) -> u32 = "waveInStart"
     fn reset(mic: u64) -> u32 = "waveInReset"
+    fn num_devs() -> u32 = "waveInGetNumDevs"
+    fn dev_caps(device: u64, @ptr mut out: [u16], bytes: u32) -> u32 = "waveInGetDevCapsW"
     fn alloc(bytes: u64) -> u64 = "CoTaskMemAlloc"
     fn free(block: u64) = "CoTaskMemFree"
 }
@@ -101,19 +103,49 @@ pub struct Ears {
     priv began: u64 = 0
 }
 
+/// Names of Windows audio capture devices in device-id order.
+pub fn list_mics() -> Vec<str> needs { Mic } {
+    let out: Vec<str> = []
+    let count: u32 = std.num.min(Mic.num_devs(), 16)
+    for i in 0..count {
+        // WAVEINCAPSW is 80 bytes: wMid(2), wPid(2), vDriverVersion(4), szPname[32](64), dwFormats(4), wChannels(2), wReserved1(2).
+        let caps: Vec<u16> = Vec.filled(40, 0)
+        if Mic.dev_caps(i.to_u64(), mut caps, 80) != 0 { continue }
+        let end: u64 = 4
+        while end < 36 && caps[end] != 0 { end += 1 }
+        let name: str = std.utf16.utf16_to_utf8_lossy(caps.view_of()[4..end]).trim().clone()
+        if !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+priv fn mic_id_for(wanted: str) -> u32 needs { Mic } {
+    if wanted.is_empty() { return DEFAULT_MIC }
+    let devs: Vec<str> = list_mics()
+    for i in 0..devs.len() {
+        if devs[i] == wanted { return i.to_u32() }
+    }
+    DEFAULT_MIC
+}
+
 /// Opens the microphone, or plays `tape` when there is one.
-priv fn open_ears(tape: Vec<f32>) -> Ears needs { Mic, Desk, std.Unsafe } fails { Failed } {
-    if tape.is_empty() { return Ears.open()? }
+priv fn open_ears(tape: Vec<f32>, device: str) -> Ears needs { Mic, Desk, std.Unsafe } fails { Failed } {
+    if tape.is_empty() { return Ears.open_named(device)? }
     Ears { handle: 0, block: 0, next: 0, tape: tape.clone(), began: Desk.tick() }
 }
 
 priv fn Ears.header(e: Ears, i: u64) -> u64 { e.block + i * HEADER_BYTES.to_u64() }
 
-pub fn Ears.open() -> Ears needs { Mic, std.Unsafe } fails { Failed } {
+pub fn Ears.open() -> Ears needs { Mic, std.Unsafe } fails { Failed } { Ears.open_named("")? }
+
+pub fn Ears.open_named(device_name: str) -> Ears needs { Mic, std.Unsafe } fails { Failed } {
     let format = WaveFormat { tag: 1, channels: 1, rate: 16_000, bytes_per_second: 32_000, align: 2, bits: 16, extra: 0 }
     let handle: u64 = 0
-    if Mic.open(mut handle, DEFAULT_MIC, format, 0, 0, 0) != 0 {
-        fail Failed { why: "the microphone is unavailable. Check Settings, Privacy, Microphone" }
+    let device: u32 = mic_id_for(device_name)
+    if Mic.open(mut handle, device, format, 0, 0, 0) != 0 {
+        if device == DEFAULT_MIC || Mic.open(mut handle, DEFAULT_MIC, format, 0, 0, 0) != 0 {
+            fail Failed { why: "the microphone is unavailable. Check Settings, Privacy, Microphone" }
+        }
     }
     let headers_bytes: u64 = BLOCKS * HEADER_BYTES.to_u64()
     let e = Ears { handle, block: Mic.alloc(headers_bytes + BLOCKS * BLOCK_SAMPLES * 2), next: 0 }
@@ -182,7 +214,7 @@ pub struct Listener {
     priv options: Vec<u64>
 }
 
-pub fn Listener.load(path: str, gpu: bool) -> Listener needs { Speech } fails { Failed } {
+pub fn Listener.load(path: str, gpu: bool) -> Listener needs { Speech, Desk } fails { Failed } {
     Speech.quiet(0, 0)
     let bytes: Vec<u8> = std.bytes.of_str(path)
     bytes.push(0)
@@ -191,11 +223,18 @@ pub fn Listener.load(path: str, gpu: bool) -> Listener needs { Speech } fails { 
     options.backend = if gpu { 3 } else { 1 }
     let model: u64 = 0
     if Speech.load(bytes, options, mut model) != 0 || model == 0 {
-        fail Failed { why: "the speech model did not load. Run scripts/get-voice.sh" }
+        if gpu {
+            options.backend = 1
+            if Speech.load(bytes, options, mut model) != 0 || model == 0 {
+                fail Failed { why: "the speech model did not load. Run scripts/get-voice.sh" }
+            }
+        } else {
+            fail Failed { why: "the speech model did not load. Run scripts/get-voice.sh" }
+        }
     }
     let settings = SessionOptions { size: 0, threads: 0, kv: 0, context: 0 }
     Speech.session_defaults(mut settings)
-    settings.threads = 8
+    settings.threads = speech_threads()
     let session: u64 = 0
     if Speech.session(model, settings, mut session) != 0 || session == 0 {
         Speech.free_model(model)
@@ -237,6 +276,8 @@ pub enum EarsCue {
     Chat { on: bool }
     /// Hears the wake phrase a few times and learns from it.
     Teach
+    /// Switches the microphone device.
+    Mic { name: str }
     Quit
 }
 
@@ -248,22 +289,23 @@ priv const LIVE_WORDS_MS: u64 = 350
 priv const LOST_MS: u64 = 3_000
 
 /// Owns the microphone and the speech model. The microphone is open only while listening, or always for the wake phrase.
-pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, model: str, wake: bool, saved: Habit, tape: Vec<f32>) needs { Mic, Speech, Desk, std.Unsafe } {
+pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, model: str, wake: bool, saved: Habit, gpu: bool, mic_name: str, tape: Vec<f32>) needs { Mic, Speech, Desk, std.Unsafe } {
     try {
-        let l = Listener.load(model, false)?
+        let l = Listener.load(model, gpu)?
         let _ = l.hear(Vec.filled(RATE, 0.0f32))
         let _ = news.try_send(.Ready)
         let waking: bool = wake
         let habit: Habit = saved.clone()
+        let device: str = mic_name.clone()
         let told: bool = false
         let chat: bool = false
         loop {
             if waking || chat {
-                match (try open_ears(tape)) {
+                match (try open_ears(tape, device)) {
                     .Ok(e) => {
                         let ears: Ears = move e
                         told = false
-                        let go_on: bool = watch(l, mut ears, cues, news, mut waking, mut chat, mut habit)
+                        let go_on: bool = watch(l, mut ears, cues, news, mut waking, mut chat, mut habit, mut device)
                         ears.close()
                         if !go_on { break }
                         continue
@@ -277,7 +319,7 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
             }
             match cues.recv_timeout(if waking { 3_000_000_000 } else { 1_000_000_000 }) {
                 .Ok(cue) => match cue {
-                    .Start { hands_free } => match (try open_ears(tape)) {
+                    .Start { hands_free } => match (try open_ears(tape, device)) {
                         .Ok(e) => {
                             let ears: Ears = move e
                             let go_on: bool = listen(l, mut ears, [], false, cues, news, hands_free, mut waking, mut habit)
@@ -286,7 +328,7 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
                         }
                         .Err(e) => { let _ = news.try_send(.Trouble { why: e.why.clone() }) }
                     },
-                    .Teach => match (try open_ears(tape)) {
+                    .Teach => match (try open_ears(tape, device)) {
                         .Ok(e) => {
                             let ears: Ears = move e
                             let go_on: bool = teach(l, mut ears, cues, news, mut waking, mut habit)
@@ -298,6 +340,10 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
                     .Wake { on, habit: new } => {
                         waking = on
                         habit = new
+                        told = false
+                    }
+                    .Mic { name } => {
+                        device = name
                         told = false
                     }
                     .Chat { on } => chat = on,
@@ -314,7 +360,7 @@ pub fn run_ears(cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, m
 }
 
 /// Waits for the wake phrase or a cue. Returns false when the program is quitting.
-priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, mut waking: bool, mut chat: bool, mut habit: Habit) -> bool needs { Mic, Speech, Desk, std.Unsafe } {
+priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, mut waking: bool, mut chat: bool, mut habit: Habit, mut device: str) -> bool needs { Mic, Speech, Desk, std.Unsafe } {
     let w = Waker { voice: habit.level }
     let alive: u64 = Desk.tick()
     let left: Option<EarsCue> = .None
@@ -335,6 +381,10 @@ priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news
                     waking = on
                     habit = new
                     w.voice = habit.level
+                }
+                .Mic { name } => {
+                    device = name
+                    return true
                 }
                 .Chat { on } => {
                     chat = on
@@ -376,7 +426,7 @@ priv fn watch(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news
 
 /// Hears the phrase `LESSONS` times. Any other cue ends the setup early. Returns false when the program is quitting.
 priv fn teach(l: Listener, mut ears: Ears, cues: std.sync.Channel<EarsCue>, news: std.sync.Channel<News>, mut waking: bool, mut habit: Habit) -> bool needs { Mic, Speech, Desk, std.Unsafe } {
-    let learned = Habit {}
+    let learned = Habit { phrase: habit.phrase.clone() }
     let done: u64 = 0
     let w = Waker {}
     let sentence: Vec<f32> = []
@@ -451,7 +501,7 @@ priv fn listen(
                     waking = on
                     habit = new
                 }
-                .Teach | .Chat { .. } => (),
+                .Teach | .Chat { .. } | .Mic { .. } => (),
             },
             .Err(_) => (),
         }

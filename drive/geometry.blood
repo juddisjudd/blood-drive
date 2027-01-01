@@ -108,18 +108,22 @@ pub fn Rect.join(a: Rect, b: Rect) -> Rect {
 }
 
 /// The largest size with the source's shape that fits both image limits. Never enlarges.
-pub fn fit(source: Size) -> Size {
+pub fn fit(source: Size) -> Size { fit_with(source, MAX_EDGE, MAX_PIXELS) }
+
+pub fn fit_with(source: Size, max_edge: u64, max_pixels: u64) -> Size {
     let w: u64 = source.w.to_u64()
     let h: u64 = source.h.to_u64()
     if w == 0 || h == 0 { return source }
+    let limit_edge: u64 = std.num.clamp(max_edge, 320, MAX_EDGE)
+    let limit_pixels: u64 = std.num.clamp(max_pixels, 100_000, MAX_PIXELS)
     let edge: u64 = std.num.max(w, h)
     let out_w: u64 = w
     let out_h: u64 = h
-    if edge > MAX_EDGE {
-        out_w = std.num.max(w * MAX_EDGE / edge, 1)
-        out_h = std.num.max(h * MAX_EDGE / edge, 1)
+    if edge > limit_edge {
+        out_w = std.num.max(w * limit_edge / edge, 1)
+        out_h = std.num.max(h * limit_edge / edge, 1)
     }
-    while out_w * out_h > MAX_PIXELS {
+    while out_w * out_h > limit_pixels {
         out_w = std.num.max(out_w * 99 / 100, 1)
         out_h = std.num.max(out_w * h / w, 1)
     }

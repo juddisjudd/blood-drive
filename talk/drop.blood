@@ -91,18 +91,23 @@ pub fn Bar.speaking_up(b: Bar) -> bool {
     }
 }
 
-priv fn Bar.hint(b: Bar) -> str { if b.settings.wake { "Say \"Hey Blood Drive\" or hold" } else { "To talk, hold" } }
+priv fn Bar.hint(b: Bar) -> str { if b.settings.wake { "Say \"${b.settings.wake_phrase}\" or hold" } else { "To talk, hold" } }
+
+priv fn Bar.hint_key(b: Bar) -> str { ptt_key_info(b.settings.ptt_key).name }
 
 priv fn Bar.most_lines(b: Bar) -> u64 { if b.through() { MOST_GHOST_LINES } else { MOST_LINES } }
 
+pub fn Bar.can_copy(b: Bar) -> bool { !b.through() && b.phase is .Idle && !b.reply.is_empty() && b.trouble.is_empty() }
+
 pub fn Bar.bubble(b: Bar) -> ui.Size {
     if b.inviting() {
-        return ui.Size { w: width_of(b.hint(), SIZE) + 8.0 + width_of(HINT_KEY, SMALL) + 18.0 + SIDE * 2.0, h: NARROWEST }
+        return ui.Size { w: width_of(b.hint(), SIZE) + 8.0 + width_of(b.hint_key(), SMALL) + 18.0 + SIDE * 2.0, h: NARROWEST }
     }
     let (lines, wide) = wrapped(b.headline(), SIZE, WORDS_W)
     let above: str = b.above()
+    let extra_h: f32 = if b.can_copy() { 26.0 } else { 0.0 }
     let w: f32 = std.num.max(wide, std.num.min(width_of(above, SMALL), WORDS_W))
-    let h: f32 = std.num.clamp(lines, 1, b.most_lines()).to_f32() * LINE + (if above.is_empty() { 0.0 } else { 19.0 }) + 22.0
+    let h: f32 = std.num.clamp(lines, 1, b.most_lines()).to_f32() * LINE + (if above.is_empty() { 0.0 } else { 19.0 }) + 22.0 + extra_h
     ui.Size { w: std.f32.ceil(w + SIDE * 2.0 + 4.0), h: std.num.max(h, NARROWEST) }
 }
 
@@ -227,7 +232,7 @@ priv fn draw_words(b: Bar, mut v: ui.View<Msg>) {
     if b.inviting() {
         v.row("invite", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
             v.text("hold", b.hint(), words)
-            keycap(mut v, "key", HINT_KEY)
+            keycap(mut v, "key", b.hint_key())
         }
         return
     }
@@ -242,6 +247,17 @@ priv fn draw_words(b: Bar, mut v: ui.View<Msg>) {
     } else {
         v.text_box("headline", headline, .Fill, .Hug, words)
         v.describe_live_polite()
+    }
+    if b.can_copy() {
+        v.row("actions", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            let label: str = if b.now < b.copied_until { "Copied" } else { "Copy" }
+            let btn = v.style(ui.Style {
+                bg: .Some(blood_paint.lifted()), hover_bg: .Some(blood_paint.rim()), radius: 6.0,
+                color: .Some(blood_paint.bright()), font: ui.Font.aligned(11.5, blood_paint.MEDIUM, .Center),
+            })
+            v.button_box("copy", label, .Fixed { pt: 54.0 }, .Fixed { pt: 20.0 }, btn, .Copy)
+        }
     }
 }
 

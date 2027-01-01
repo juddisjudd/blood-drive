@@ -10,6 +10,8 @@ priv const QUIETEST: f32 = 0.006
 
 /// What the setup learned about how this person says the phrase. It holds no sound.
 pub struct Habit {
+    /// The phrase to listen for. Defaults to "Hey Blood Drive".
+    pub phrase: str = "Hey Blood Drive"
     /// Other ways the recognizer writes the phrase for this person, as plain letters.
     pub heard: Vec<str> = []
     /// Their quietest usual loudness, or 0 before the setup.
@@ -23,7 +25,11 @@ pub fn Habit.learn(mut h: Habit, text: str, level: f32) -> bool {
     let all: str = letters(text)
     let known: bool = after_wake(text, h) is .Some(rest) && letters(rest).is_empty()
     if !known {
-        if all.len() < 8 || text.trim().split(" ").len() > 5 || distance(all, "heyblooddrive") > 6 { return false }
+        let target: str = letters(h.phrase)
+        let goal: str = if target.len() >= 4 { target } else { "heyblooddrive" }
+        let min_len: u64 = std.num.max(goal.len() / 2, 4)
+        let max_dist: u64 = std.num.max(goal.len() / 2, 2)
+        if all.len() < min_len || text.trim().split(" ").len() > 6 || distance(all, goal) > max_dist { return false }
         h.heard.push(all)
     }
     h.level = if h.level == 0.0 { level } else { std.num.min(h.level, level) }
@@ -136,13 +142,25 @@ priv fn joined(words: [str]) -> str {
     rest
 }
 
-/// What follows "Hey Blood Drive", or nothing when the text does not begin with it.
+/// What follows the wake phrase, or nothing when the text does not begin with it.
 pub fn after_wake(text: str, h: Habit) -> Option<str> {
     let words: Vec<str> = text.trim().split(" ")
     let start: str = ""
-    for i in 0..std.num.min(words.len(), 5) {
+    for i in 0..std.num.min(words.len(), 6) {
         start.push(letters(words[i]))
         for own in h.heard { if own == start { return .Some(joined(words[i + 1..])) } }
+    }
+    let goal: str = letters(h.phrase)
+    if !goal.is_empty() && goal != "heyblooddrive" {
+        let prefix: str = ""
+        let room: u64 = if goal.len() >= 10 { 2 } else if goal.len() >= 6 { 1 } else { 0 }
+        for i in 0..std.num.min(words.len(), 6) {
+            prefix.push(letters(words[i]))
+            if prefix.len() + room >= goal.len() && distance(prefix, goal) <= room {
+                return .Some(joined(words[i + 1..]))
+            }
+        }
+        return .None
     }
     if !greets(text) { return .None }
     let name: str = ""

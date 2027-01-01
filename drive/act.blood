@@ -62,8 +62,12 @@ pub struct Hands {
     priv stuck: bool
     /// Where the next input takes the mouse.
     priv goal: Option<Point>
+    /// Safety mode for this batch of steps.
+    pub mode: Mode = .Guarded
     /// Private parts of the desktop, which no step may touch.
     pub private: Vec<Rect>
+    /// Cached Start menu apps to avoid repeating COM enumeration on every open.
+    pub apps: Vec<App> = []
     /// Whether the person allowed the current step on the card.
     pub allowed: bool
 }
@@ -397,7 +401,7 @@ priv fn Hands.clear_to(mut h: Hands, r: Reader, l: Lines, v: View, p: Point, ver
     if !ours { h.require_same(v, p)? }
     let t: Target = target_at(r, p, h.private)
     let what: str = "$verb ${described(t)}"
-    let verdict: Verdict = judge_click(v.mode, t)
+    let verdict: Verdict = judge_click(h.mode, t)
     h.enforce(l, verdict, what, t.app)?
     if verdict is .Ask { .. } && !ours { h.require_same(v, p)? }
     (t, what)
@@ -479,7 +483,7 @@ priv fn Hands.drag(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str n
     let to: Point = h.point_in(v, s.to_x, s.to_y)?
     let end: Target = target_at(r, to, h.private)
     if is_protected(end.app) { fail stop("${end.app} is protected") }
-    if is_terminal(end.app) { h.enforce(l, judge_click(v.mode, end), "drop something on ${end.app}", end.app)? }
+    if is_terminal(end.app) { h.enforce(l, judge_click(h.mode, end), "drop something on ${end.app}", end.app)? }
     let (down, up) = button_flags("left")?
     let did: str = h.aim(r, l, v, from, "drag")?
     h.send([mouse(0, 0, 0, down)], 60)?
@@ -546,11 +550,11 @@ priv fn Hands.open(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win,
         (url.clone(), url.clone())
     } else {
         let .Some(wanted) = s.app else { fail stop("open needs app or url") }
-        let apps: Vec<App> = start_menu()
+        let apps: Vec<App> = if h.apps.is_empty() { start_menu() } else { h.apps.clone() }
         let .Some(i) = best_app(apps, wanted) else { fail stop("no app in the Start menu is called \"$wanted\"") }
         (apps[i].name.clone(), "shell:AppsFolder\\${apps[i].id}")
     }
-    let verdict: Verdict = if v.mode is .Strict { Verdict.Ask { why: "strict mode asks before every action" } }
+    let verdict: Verdict = if h.mode is .Strict { Verdict.Ask { why: "strict mode asks before every action" } }
         else if s.url is .None && risky_word(name) is .Some(word) { Verdict.Ask { why: "its name says \"$word\"" } }
         else if s.url is .Some(url) && secret_in(url) is .Some(kind) { Verdict.Ask { why: "the address holds what looks like $kind" } }
         else { .Allow }
@@ -578,7 +582,7 @@ priv fn Hands.scroll(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str
     if amount == 0 || amount > MAX_NOTCHES || amount < -MAX_NOTCHES { fail stop("amount must be -$MAX_NOTCHES to $MAX_NOTCHES, and not 0") }
     let app: str = app_of(root_at(p))
     if is_protected(app) || app.is_empty() { fail stop("that app is protected or unknown") }
-    if v.mode is .Strict { h.approve(l, "scroll", app, "strict mode asks before every action")? }
+    if h.mode is .Strict { h.approve(l, "scroll", app, "strict mode asks before every action")? }
     let _ = h.borrow_mouse()?
     h.move_to(l, p)?
     let notch: i32 = if amount > 0 { -120 } else { 120 }
@@ -593,7 +597,7 @@ priv fn Hands.type_text(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> 
     if !typable(text) { fail stop("the text has control characters. Use the key action for keys") }
     h.check_front()?
     let t: Target = focused_target(r, h.front, h.private)
-    h.enforce(l, judge_text(v.mode, t, text), "type: $text", t.app)?
+    h.enforce(l, judge_text(h.mode, t, text), "type: $text", t.app)?
     for group in typing_events(text) {
         h.check_front()?
         h.send(group, KEY_GAP_MS)?
@@ -607,7 +611,7 @@ priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
     let chord: Chord = parse_chord(text) catch { e => fail stop(e.describe()) }
     h.check_front()?
     let t: Target = focused_target(r, h.front, h.private)
-    h.enforce(l, judge_chord(v.mode, t, chord), "press $text", t.app)?
+    h.enforce(l, judge_chord(h.mode, t, chord), "press $text", t.app)?
     h.check_front()?
     let events: Vec<RawInput> = chord_events(chord)
     let times: u64 = s.count ?? 1
@@ -617,7 +621,7 @@ priv fn Hands.press(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str 
             h.check_front()?
             // Every press can land on another control, such as a button that Enter would push.
             let next: Target = focused_target(r, h.front, h.private)
-            if next != t { h.enforce(l, judge_chord(v.mode, next, chord), "press $text", next.app)? }
+            if next != t { h.enforce(l, judge_chord(h.mode, next, chord), "press $text", next.app)? }
         }
         h.send(events, 40)?
     }
@@ -629,7 +633,7 @@ priv fn Hands.focus(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win
     let .Some(window) = s.window else { fail stop("focus needs a window id from the status tool") }
     let app: str = app_of(window)
     if app.is_empty() || is_protected(app) { fail stop("that window is protected or gone") }
-    if v.mode is .Strict { h.approve(l, "switch windows", app, "strict mode asks before every action")? }
+    if h.mode is .Strict { h.approve(l, "switch windows", app, "strict mode asks before every action")? }
     // Windows only lets the process that sent the latest input change the front window.
     h.send([mouse(0, 0, 0, 0x0001)], 20)?
     let _ = Win.set_foreground(window)
@@ -641,7 +645,7 @@ priv fn Hands.focus(mut h: Hands, l: Lines, v: View, s: Step) -> str needs { Win
 
 /// Runs one step and says what it did.
 pub fn Hands.run(mut h: Hands, r: Reader, l: Lines, v: View, s: Step) -> str needs { Win, Com, std.Unsafe } fails { Failed } {
-    if v.mode is .Look { fail stop("Blood Drive is in look mode, so it cannot send input") }
+    if h.mode is .Look { fail stop("Blood Drive is in look mode, so it cannot send input") }
     try {
         let did: str = h.step(r, l, v, s)?
         h.holding = false

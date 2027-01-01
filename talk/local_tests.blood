@@ -1,0 +1,68 @@
+namespace blood_talk
+
+test "local URLs normalize cleanly and reject invalid addresses" {
+    assert normalize_local_url("http://127.0.0.1:11434") == .Some("http://127.0.0.1:11434/v1")
+    assert normalize_local_url("http://localhost:8080/v1/") == .Some("http://localhost:8080/v1")
+    assert normalize_local_url("http://localhost:8000/v1/chat/completions") == .Some("http://localhost:8000/v1")
+    assert normalize_local_url("https://my-host.local:8443/api/v1/") == .Some("https://my-host.local:8443/api/v1")
+    assert normalize_local_url("ftp://localhost:11434") is .None
+    assert normalize_local_url("http://localhost:11434 bad") is .None
+    assert normalize_local_url("") is .None
+}
+
+test "loopback URLs are recognized for privacy notes" {
+    assert is_loopback_url("http://127.0.0.1:11434/v1")
+    assert is_loopback_url("http://localhost:8080")
+    assert is_loopback_url("http://[::1]:8000/v1")
+    assert !is_loopback_url("https://api.example.com/v1")
+    assert !is_loopback_url("http://192.168.1.50:11434/v1")
+}
+
+test "local models parse from OpenAI and Ollama responses" {
+    let openai: Vec<ModelName> = parse_local_models("{\"data\":[{\"id\":\"qwen2.5vl:7b\"},{\"id\":\"gemma3:12b\"},{\"id\":\"qwen2.5vl:7b\"}]}")
+    assert openai.len() == 2 && openai[0].id == "qwen2.5vl:7b" && openai[1].id == "gemma3:12b"
+    let ollama: Vec<ModelName> = parse_local_models("{\"models\":[{\"name\":\"llama3.2-vision:latest\"}]}")
+    assert ollama.len() == 1 && ollama[0].id == "llama3.2-vision:latest"
+    assert parse_local_models("not json").is_empty()
+}
+
+test "MCP tools convert to OpenAI function schemas" {
+    let raw: std.json.Value = std.json.Value.parse("[{\"name\":\"look\",\"description\":\"Take a picture\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]")?
+    let out: str = mcp_tools_to_openai(raw)
+    let parsed: std.json.Value = std.json.Value.parse(out)?
+    assert parsed.len() == 1
+    let .Some(first) = parsed.at_view(0) else { assert false; return }
+    assert word(first, "type") == "function"
+    assert word(dig(first, "function"), "name") == "look"
+}
+
+test "SSE streaming collects text deltas and chunked tool calls" {
+    let t = SseTurn {}
+    assert t.feed("data: {\"choices\":[{\"delta\":{\"content\":\"Checking \"}}]}") == .Some("Checking ")
+    assert t.feed("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"look\",\"arguments\":\"{\\\"scr\"}}]}}]}") is .None
+    assert t.feed("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"een\\\":1}\"}}]}}]}") is .None
+    assert t.feed("data: [DONE]") is .None
+    assert t.done && t.content == "Checking "
+    assert t.tool_calls.len() == 1 && t.tool_calls[0].id == "call_1" && t.tool_calls[0].name == "look" && t.tool_calls[0].args == "{\"screen\":1}"
+}
+
+test "local server errors and non-streaming JSON responses are handled" {
+    let err_turn = SseTurn {}
+    assert err_turn.feed("{\"error\":{\"message\":\"model not found\"}}") is .None
+    assert err_turn.error == "model not found"
+    let plain = SseTurn {}
+    assert plain.feed("{\"choices\":[{\"message\":{\"content\":\"All done.\"}}]}") == .Some("All done.")
+}
+
+test "local history prunes old screenshots while keeping recent turns intact" {
+    let h: Vec<LocalMessage> = [
+        LocalMessage { role: "user", content: "shot 1", image_b64: "AAA" },
+        LocalMessage { role: "user", content: "shot 2", image_b64: "BBB" },
+        LocalMessage { role: "user", content: "shot 3", image_b64: "CCC" },
+    ]
+    prune_local_history(mut h, 2, 24)
+    assert h[0].image_b64.is_empty() && h[0].content.contains("omitted")
+    assert h[1].image_b64 == "BBB" && h[2].image_b64 == "CCC"
+    let body: str = build_chat_body("qwen2.5vl:7b", "sys", h, "[]")
+    assert body.contains("data:image/jpeg;base64,CCC") && !body.contains("AAA")
+}

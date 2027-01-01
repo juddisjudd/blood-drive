@@ -1,10 +1,48 @@
 namespace blood_talk
 
 test "settings survive a round trip" {
-    let s = Settings { assistant: .OpenCode, models: ["opus", "", "a/\"b\""], aloud: false, natural: true, speaker: "Hugh", pace: -1, wake: true }
+    let s = Settings {
+        assistant: .Local, models: ["opus", "", "a/\"b\"", "qwen2.5vl:7b"], local_url: "http://127.0.0.1:8080/v1",
+        local_key: "secret", safety_mode: "strict", compact_screenshots: true, speech_gpu: true, ptt_key: "f8",
+        mic_device: "USB Mic", wake_phrase: "Hey Jarvis", aloud: false, natural: true, speaker: "Hugh", pace: -1, wake: true,
+    }
     let back: Settings = read_settings(s.to_text())
-    assert back.assistant == .OpenCode && back.model() == "a/\"b\"" && back.models[0] == "opus"
+    assert back.assistant == .Local && back.model() == "qwen2.5vl:7b" && back.models[0] == "opus" && back.models[2] == "a/\"b\""
+    assert back.local_url == "http://127.0.0.1:8080/v1" && back.local_key == "secret" && back.safety_mode == "strict"
+    assert back.compact_screenshots && back.speech_gpu && back.ptt_key == "f8" && back.mic_device == "USB Mic"
+    assert back.wake_phrase == "Hey Jarvis" && back.habit.phrase == "Hey Jarvis"
     assert !back.aloud && back.natural && back.speaker == "Hugh" && back.pace == -1 && back.wake
+}
+
+test "legacy three-element models list loads cleanly" {
+    let s: Settings = read_settings("{\"assistant\":\"OpenCode\",\"models\":[\"opus\",\"\",\"g1\"]}")
+    assert s.assistant == .OpenCode && s.models.len() == 4 && s.models[2] == "g1" && s.models[3] == ""
+}
+
+test "local presets, safety mode, hotkey, and copy button emit expected wishes" {
+    let b = Bar { phase: .Idle, ears_ready: true, reply: "Hello there." }
+    let out: Vec<Wish> = []
+    b.change(.Assistant { pick: .Local }, mut out)
+    b.change(.LocalPreset { url: "http://127.0.0.1:8000/v1" }, mut out)
+    assert b.settings.assistant == .Local && b.settings.local_url == "http://127.0.0.1:8000/v1"
+    b.change(.SafetyMode { mode: "look" }, mut out)
+    b.change(.PttKey { id: "ralt" }, mut out)
+    b.change(.CompactScreenshots, mut out)
+    assert b.settings.safety_mode == "look" && b.settings.ptt_key == "ralt" && b.settings.compact_screenshots
+    b.reply = "All done."
+    assert b.can_copy()
+    out.clear()
+    b.take(.Copy, mut out)
+    assert out.len() == 1 && out[0] is .Copy { text } && text == "All done."
+}
+
+test "re-launching while visible opens settings" {
+    let b = Bar { phase: .Idle, ears_ready: true, hidden: true }
+    let out: Vec<Wish> = []
+    b.learn(.Tray { act: .Show }, mut out)
+    assert !b.hidden && !b.panel.open
+    b.learn(.Tray { act: .Show }, mut out)
+    assert b.panel.open && out[out.len() - 1] is .RaiseSettings
 }
 
 test "broken settings fall back to defaults" {

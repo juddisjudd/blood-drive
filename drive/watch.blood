@@ -44,6 +44,9 @@ pub fn Watchful.notice(mut w: Watchful, now: u64, moving: bool, changed: bool) -
 
 pub fn differs(a: [u8], b: [u8]) -> bool {
     if a.len() != b.len() { return true }
+    let pixels: u64 = a.len() / 4
+    let step: u64 = if pixels > 120_000 { 4 } else { 1 }
+    let limit: u64 = std.num.max(FEWEST_PIXELS / step, 1)
     let changed: u64 = 0
     let i: u64 = 0
     while i + 3 < a.len() {
@@ -54,8 +57,8 @@ pub fn differs(a: [u8], b: [u8]) -> bool {
                 break
             }
         }
-        if changed >= FEWEST_PIXELS { return true }
-        i += 4
+        if changed >= limit { return true }
+        i += step * 4
     }
     false
 }
@@ -123,7 +126,7 @@ pub fn run_watch(cues: std.sync.Channel<WatchCue>, ended: std.sync.Channel<str>)
             let tick: u64 = Win.tick()
             if Win.is_window(w.window) == 0 { over = "the window was closed" } else if tick >= until { over = "the time is up" } else if Win.is_minimized(w.window) == 0 {
                 if (try w.picture()) is .Ok(p) {
-                    let seen: Vec<u8> = p.0.clone()
+                    let (seen, _) = move p
                     if watchful.notice(tick, differs(last, seen), differs(known, seen)) {
                         known = seen.clone()
                         call_back()

@@ -40,39 +40,88 @@ pub shareable extern service Desk {
     fn get_property(window: u64, @ptr name: [u16]) -> u64 = "GetPropW"
     fn set_property(window: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
     fn restore_pointer(action: u32, size: u32, data: u64, save: u32) -> i32 = "SystemParametersInfoW"
+    fn load_library(@ptr name: [u16]) -> u64 = "LoadLibraryW"
+    fn free_library(module: u64) -> i32 = "FreeLibrary"
+    fn system_info(@ptr mut out: [u32]) = "GetSystemInfo"
+    fn open_clipboard(owner: u64) -> i32 = "OpenClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn global_alloc(flags: u32, bytes: std.ffi.CSize) -> u64 = "GlobalAlloc"
+    fn global_lock(mem: u64) -> u64 = "GlobalLock"
+    fn global_unlock(mem: u64) -> i32 = "GlobalUnlock"
+    fn set_clipboard(format: u32, mem: u64) -> u64 = "SetClipboardData"
+    fn close_clipboard() -> i32 = "CloseClipboard"
+    fn copy_u16(to: Option<RawPtr>, @ptr src: [u16], bytes: std.ffi.CSize) -> Option<RawPtr> = "memcpy"
 }
 
-priv const RIGHT_CTRL: i32 = 0xA3
+pub fn has_vulkan() -> bool needs { Desk } {
+    let lib: u64 = Desk.load_library(std.sys.utf8_to_utf16_nul("vulkan-1.dll"))
+    if lib == 0 { return false }
+    let _ = Desk.free_library(lib)
+    true
+}
+
+/// Scales speech threads to this PC's CPU cores, bounded between 4 and 8.
+pub fn speech_threads() -> i32 needs { Desk } {
+    // SYSTEM_INFO is 48 bytes on Win64; dwNumberOfProcessors is u32 at offset 32 (index 8).
+    let info: Vec<u32> = Vec.filled(16, 0)
+    Desk.system_info(mut info)
+    let cores: u32 = info[8]
+    if cores == 0 { return 4 }
+    std.num.clamp(cores / 2, 4, 8).to_i32()
+}
+
+priv fn copy_to_clipboard(text: str) needs { Desk } {
+    if text.is_empty() || Desk.open_clipboard(0) == 0 { return }
+    let _ = Desk.empty_clipboard()
+    let units: Vec<u16> = std.sys.utf8_to_utf16_nul(text)
+    let bytes: u64 = units.len() * 2
+    let mem: u64 = Desk.global_alloc(0x0002, std.ffi.CSize.from_u64(bytes))
+    if mem != 0 {
+        let ptr: u64 = Desk.global_lock(mem)
+        if ptr != 0 {
+            let _ = Desk.copy_u16(RawPtr.of(ptr), units, std.ffi.CSize.from_u64(bytes))
+            let _ = Desk.global_unlock(mem)
+            let _ = Desk.set_clipboard(13, mem)
+        }
+    }
+    let _ = Desk.close_clipboard()
+}
+
 priv const ESCAPE: i32 = 0x1B
+priv const VK_CONTROL: i32 = 0x11
+priv const VK_MENU: i32 = 0x12
+priv const VK_SPACE: i32 = 0x20
 /// A shorter press is a slip, or the start of a shortcut.
 priv const SHORTEST_HOLD_MS: u64 = 250
 priv const DOUBLE_PRESS_MS: u64 = 500
 
 priv fn down(key: i32) -> bool needs { Desk } { Desk.key_state(key) < 0 }
 
-/// Watches the two keys that work in every app. Reads key state only and installs no hook.
+/// Watches the global hotkeys. Reads key state only and installs no hook.
 pub struct Keys {
     pub talking: bool = false
     pub since: u64 = 0
     pub escape: bool = false
     pub escaped: u64 = 0
+    pub type_chord: bool = false
 }
 
-priv fn other_key() -> bool needs { Desk } {
+priv fn other_key(ignore: i32) -> bool needs { Desk } {
     for k: i32 in 0x30..0x5B {
-        if down(k) { return true }
+        if k != ignore && down(k) { return true }
     }
     false
 }
 
 priv fn Keys.poll(mut k: Keys, mut b: Bar, now: u64, mut out: Vec<Wish>) needs { Desk } {
-    let held: bool = down(RIGHT_CTRL)
+    let ptt_vk: i32 = ptt_key_info(b.settings.ptt_key).vk
+    let held: bool = down(ptt_vk)
     if held && !k.talking {
         k.talking = true
         k.since = now
         b.start_listening(false, mut out)
     } else if k.talking && !b.hands_free {
-        if held && other_key() { b.drop_listening(mut out) }
+        if held && other_key(ptt_vk) { b.drop_listening(mut out) }
         if !held && now < k.since + SHORTEST_HOLD_MS { b.drop_listening(mut out) }
         if !held { b.finish_listening(mut out) }
     }
@@ -86,6 +135,13 @@ priv fn Keys.poll(mut k: Keys, mut b: Bar, now: u64, mut out: Vec<Wish>) needs {
         k.escaped = now
     }
     k.escape = escape
+    let type_down: bool = down(VK_CONTROL) && down(VK_MENU) && down(VK_SPACE)
+    if type_down && !k.type_chord {
+        if b.hidden { b.visiting = true }
+        b.hidden = false
+        b.take(.Type, mut out)
+    }
+    k.type_chord = type_down
 }
 
 pub struct Threads {
@@ -153,7 +209,7 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
         .ClearLog => if (std.sys.Fs.exists(p.log()) ?? true) && (try std.sys.Fs.remove(p.log())) is .Err(_) {
             let _ = t.news.try_send(.Stray { why: "The activity log could not be cleared" })
         },
-        .UseAssistant => { let _ = t.brain.try_send(.Use { assistant: s.assistant, model: s.model() }) }
+        .UseAssistant => { let _ = t.brain.try_send(.Use { assistant: s.assistant, model: s.model(), local_url: s.local_url.clone(), local_key: s.local_key.clone() }) }
         .UseVoice => { let _ = t.mouth.try_send(.Use { voice: s.voice() }) }
         .CheckUpdate => { let _ = t.update.try_send(.Check) }
         .InstallUpdate => { let _ = t.update.try_send(.Install) }
@@ -164,6 +220,8 @@ priv fn Threads.grant(t: Threads, move w: Wish, s: Settings, p: Places, mut retu
         .Chat { on } => { let _ = t.ears.try_send(.Chat { on }) }
         .Teach => { let _ = t.ears.try_send(.Teach) }
         .UseWake => { let _ = t.ears.try_send(.Wake { on: s.wake, habit: s.habit.clone() }) }
+        .UseMic => { let _ = t.ears.try_send(.Mic { name: s.mic_device.clone() }) }
+        .Copy { text } => copy_to_clipboard(text),
         .Startup { on } => start_with_windows(p.program, on),
         .StopFetching => { let _ = t.fetch.try_send(.Stop) }
     }
@@ -251,12 +309,13 @@ priv fn open_runner(assets: str) -> ui.app.Runner<Pane, Msg> needs { ui.WindowHo
     r
 }
 
-priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden: bool, packaged: bool) -> bool needs { Desk, Registry, Tray, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden: bool, packaged: bool) -> bool needs { Desk, Mic, Registry, Tray, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let r = open_runner(p.assets)
     defer r.close()
     let animate: u32 = 1
     let _ = Desk.animations(0x1042, 0, mut animate, 0)
-    let b = Bar { private, hidden, reduced: animate == 0, settings: settings.clone(), panel: look_around(p, packaged) }
+    let panel: Panel = look_around(p, packaged, settings)
+    let b = Bar { private, hidden, reduced: animate == 0, settings: settings.clone(), panel }
     let keys = Keys {}
     let return_to: u64 = 0
     let focused: bool = false
@@ -313,11 +372,18 @@ priv fn run_bar(t: Threads, p: Places, settings: Settings, private: bool, hidden
     b.again
 }
 
-/// Finds which assistants and voices are on this PC.
-priv fn look_around(p: Places, packaged: bool) -> Panel needs { Registry, std.sys.Fs, std.sys.Env } {
+/// Finds which assistants, microphones, Vulkan support and voices are on this PC.
+priv fn look_around(p: Places, packaged: bool, settings: Settings) -> Panel needs { Desk, Mic, Registry, std.sys.Fs, std.sys.Env } {
     let found: Vec<bool> = []
-    for a in assistants() { found.push(!(std.sys.which(a.program(), .BinaryOnly) is .None)) }
-    Panel { found, packaged, startup: starts_with_windows(p.program), voice: if voice_installed(p.voice()) { .Installed } else { .Missing { why: "" } } }
+    for a in assistants() { found.push(a is .Local || !(std.sys.which(a.program(), .BinaryOnly) is .None)) }
+    let panel = Panel {
+        found, packaged, mics: list_mics(), has_vulkan: has_vulkan(),
+        startup: starts_with_windows(p.program), voice: if voice_installed(p.voice()) { .Installed } else { .Missing { why: "" } },
+    }
+    panel.local_url.set(settings.local_url.clone())
+    panel.local_key.set(settings.local_key.clone())
+    panel.wake_phrase.set(settings.wake_phrase.clone())
+    panel
 }
 
 priv fn scale_there() -> f32 needs { Desk } {
@@ -333,7 +399,7 @@ priv fn rehearse(assets: str) needs { Desk, ui.WindowHost } {
     let place: Floor = floor(.None).0
     let began: u64 = Desk.tick()
     let b = Bar { private: false, ears_ready: true, phase: .Idle }
-    b.panel.found = [true, true, true]
+    b.panel.found = [true, true, true, true]
     b.panel.models = [
         ModelName { id: "example-large-2", name: "Example Large 2" }, ModelName { id: "example-medium-2", name: "Example Medium 2" },
         ModelName { id: "example-small-2", name: "Example Small 2" },
@@ -467,7 +533,7 @@ priv fn hear_file(path: str, model: str, wake: bool) -> u8 needs { std.sys.Stdio
 }
 
 /// Checks each part of the voice bar and says one line aloud.
-priv fn doctor(model: str, driver: str, voice_folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, Desk, Mic, Speech, Voice, Sound, std.Unsafe } fails { std.sys.IoError } {
+priv fn doctor(model: str, driver: str, voice_folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, Desk, Mic, Speech, Voice, Sound, std.Unsafe } fails { std.sys.IoError } {
     let mic: str = match (try Ears.open()) {
         .Ok(e) => {
             let sound: Vec<f32> = []
@@ -490,7 +556,7 @@ priv fn doctor(model: str, driver: str, voice_folder: str) -> u8 needs { std.sys
     let natural: str = if voice_installed(voice_folder) { "ok" } else { "not downloaded" }
     let helpers: str = ""
     for a in assistants() {
-        let found: bool = !(std.sys.which(a.program(), .BinaryOnly) is .None)
+        let found: bool = a is .Local || !(std.sys.which(a.program(), .BinaryOnly) is .None)
         helpers.push("${a.name()}: ${if found { "found" } else { "not installed" }}\n")
     }
     let server: str = if std.sys.Fs.exists(driver)? { "ok" } else { "blood-drive.exe is missing" }
@@ -564,8 +630,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     let p = Places { home, assets: font[0..(font.rfind("\\") ?? 0)].clone(), program: std.sys.Process.self_path() ?? "" }
     provide { std.Unsafe, Desk, Tray, Registry, Mic, Speech, Voice, Sound, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
         let _ = Desk.set_dpi(-4)
-        // Speech runs on the processor. Without this, the engine calls vulkan-1.dll, which some PCs do not have.
-        let _ = Desk.set_variable(std.bytes.of_str("GGML_DISABLE_VULKAN\0"), std.bytes.of_str("1\0"))
+        let saved: Option<str> = try std.sys.Fs.read_text(p.settings())
+        let settings: Settings = read_settings(saved ?? "")
+        let use_gpu: bool = settings.speech_gpu && has_vulkan()
+        // Without this, ggml calls vulkan-1.dll on PCs without Vulkan or when GPU speech is off.
+        if !use_gpu { let _ = Desk.set_variable(std.bytes.of_str("GGML_DISABLE_VULKAN\0"), std.bytes.of_str("1\0")) }
         if plain.len() == 2 && (plain[0] == "hear" || plain[0] == "wake") { return hear_file(plain[1], speech, plain[0] == "wake")? }
         if plain.len() == 1 && plain[0] == "version" {
             std.sys.Stdio.write_out("${blood_paint.VERSION}\n")?
@@ -596,9 +665,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         let work: str = "${p.home}\\work"
         std.sys.Fs.make_dir_all(work)?
         std.sys.Fs.make_dir_all(p.voice())?
-        let saved: Option<str> = try std.sys.Fs.read_text(p.settings())
-        let settings: Settings = read_settings(saved ?? "")
-        let launch = Launch { driver: driver.clone(), home: p.home.clone(), folder: work.clone(), opencode_env: opencode_env(), notebook: p.notebook() }
+        let launch = Launch { driver: driver.clone(), home: p.home.clone(), folder: work.clone(), tools: tools.clone(), opencode_env: opencode_env(), notebook: p.notebook() }
         let t = Threads {
             ears: std.sync.Channel.unbounded<EarsCue>(), brain: std.sync.Channel.unbounded<BrainCue>(),
             mouth: std.sync.Channel.unbounded<MouthCue>(), quick: std.sync.Channel.unbounded<QuickCue>(), news: std.sync.Channel.unbounded<News>(), fetch: std.sync.Channel.unbounded<FetchCue>(),
@@ -610,8 +677,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         let place = UpdatePlace { app: if packaged { own } else { "" }, tools: tools.clone(), shelf: shelf.clone() }
         let again: bool = false
         scope {
-            let ears = fork { run_ears(t.ears, t.news, speech, settings.wake, settings.habit, tape) }
-            let brain = fork { run_brain(t.brain, t.news, launch, settings.assistant, settings.model(), settings.remember) }
+            let ears = fork { run_ears(t.ears, t.news, speech, settings.wake, settings.habit, use_gpu, settings.mic_device, tape) }
+            let brain = fork { run_brain(t.brain, t.news, launch, settings.assistant, settings.model(), settings.local_url, settings.local_key, settings.remember) }
             let quick = fork { run_quick(t.quick, t.news, driver, p.home) }
             let mouth = fork { run_mouth(t.mouth, t.news, p.voice(), settings.voice()) }
             let fetch = fork { run_fetch(t.fetch, t.news, p.voice(), tools) }

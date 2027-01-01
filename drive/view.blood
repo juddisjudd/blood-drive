@@ -45,14 +45,56 @@ pub fn safe_capture(area: Rect, private: [Rect]) -> (Vec<u8>, u64) needs { Win }
     (pixels, hidden)
 }
 
-pub fn encode(pixels: Vec<u8>, area: Rect, picture: Size) -> Vec<u8> fails { Failed } {
-    try {
-        let full = image.Image { w: area.width().to_u32(), h: area.height().to_u32(), pixels: pixels.clone() }
-        if full.w == picture.w && full.h == picture.h {
-            image.jpeg_encode(full, JPEG_QUALITY)?
-        } else {
-            image.jpeg_encode(image.resize(full, picture.w, picture.h)?, JPEG_QUALITY)?
+/// Box-filters `pixels` directly into a smaller RGBA buffer without cloning the full frame.
+pub fn downscale_rgba(pixels: [u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let sw: u64 = src_w.to_u64()
+    let sh: u64 = src_h.to_u64()
+    let dw: u64 = dst_w.to_u64()
+    let dh: u64 = dst_h.to_u64()
+    let out: Vec<u8> = Vec.filled(dw * dh * 4, 255)
+    for dy in 0..dh {
+        let y0: u64 = dy * sh / dh
+        let y1: u64 = std.num.max((dy + 1) * sh / dh, y0 + 1)
+        let y_end: u64 = std.num.min(y1, sh)
+        for dx in 0..dw {
+            let x0: u64 = dx * sw / dw
+            let x1: u64 = std.num.max((dx + 1) * sw / dw, x0 + 1)
+            let x_end: u64 = std.num.min(x1, sw)
+            let r: u64 = 0
+            let g: u64 = 0
+            let b: u64 = 0
+            let n: u64 = 0
+            for sy in y0..y_end {
+                let row: u64 = sy * sw * 4
+                for sx in x0..x_end {
+                    let at: u64 = row + sx * 4
+                    r += pixels[at].to_u64()
+                    g += pixels[at + 1].to_u64()
+                    b += pixels[at + 2].to_u64()
+                    n += 1
+                }
+            }
+            let dst: u64 = (dy * dw + dx) * 4
+            if n > 0 {
+                out[dst] = (r / n).to_u8()
+                out[dst + 1] = (g / n).to_u8()
+                out[dst + 2] = (b / n).to_u8()
+            }
         }
+    }
+    out
+}
+
+pub fn encode(pixels: [u8], area: Rect, picture: Size) -> Vec<u8> fails { Failed } {
+    try {
+        let sw: u32 = area.width().to_u32()
+        let sh: u32 = area.height().to_u32()
+        let img = if sw == picture.w && sh == picture.h {
+            image.Image { w: sw, h: sh, pixels: pixels.to_vec() }
+        } else {
+            image.Image { w: picture.w, h: picture.h, pixels: downscale_rgba(pixels, sw, sh, picture.w, picture.h) }
+        }
+        image.jpeg_encode(img, JPEG_QUALITY)?
     } catch {
         e => fail Failed { why: "the screenshot could not be encoded: $e" },
     }

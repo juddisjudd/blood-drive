@@ -372,6 +372,7 @@ pub fn run_stage(l: Lines, private: bool, assets: str) needs { Win, ui.WindowHos
     let red: bool = false
     restore_pointer()
     defer restore_pointer()
+    let dirty: bool = true
     loop {
         s.tick(Win.tick())
         if s.drove != 0 && !s.working && last_touch().to_u64() > (s.drove & 0xFFFF_FFFF) + 60 { s.touched = true }
@@ -379,24 +380,38 @@ pub fn run_stage(l: Lines, private: bool, assets: str) needs { Win, ui.WindowHos
             red = !red
             if red { paint_pointer() } else { restore_pointer() }
         }
-        if s.quiet() {
+        let was_quiet: bool = s.quiet()
+        if was_quiet {
             match l.show.recv_timeout(if red { 40_000_000 } else { 400_000_000 }) {
                 .Ok(m) => {
                     s.tick(Win.tick())
                     s.take(move m)
+                    dirty = true
                 }
                 .Err(_) => (),
             }
         }
-        while l.show.try_recv() is .Ok(m) { s.take(move m) }
+        while l.show.try_recv() is .Ok(m) {
+            s.take(move m)
+            dirty = true
+        }
         if s.quit { return }
-        s.scale = scale_of(s.screen)
-        r.set_idle_wait_ms(1)
-        r.invalidate_all()
+        let quiet_now: bool = s.quiet()
+        if !quiet_now || dirty || !was_quiet {
+            s.scale = scale_of(s.screen)
+            r.set_idle_wait_ms(if quiet_now { 100 } else { 1 })
+            r.invalidate_all()
+            dirty = false
+        } else {
+            r.set_idle_wait_ms(100)
+        }
         let open: bool = r.next(mut s, stage_windows, stage_draw, |mut s, move m, mut _c| stage_update(mut s, m))
         if !open { return }
         if s.question is .Some(_) && r.has_open_error(.Card) { s.answer = .Some(.NoCard) }
         if s.question is .Some(_) && Win.key_state(0x1B) < 0 { s.decide(.Declined) }
-        if s.settle() is .Some(answer) { let _ = l.answers.try_send(answer) }
+        if s.settle() is .Some(answer) {
+            dirty = true
+            let _ = l.answers.try_send(answer)
+        }
     }
 }

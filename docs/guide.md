@@ -7,7 +7,8 @@ which leaves once you have had time to read it.
 
 | Do this | To |
 |---|---|
-| Hold right Ctrl | Talk. Let go to send |
+| Hold right Ctrl (configurable in Settings) | Talk. Let go to send |
+| Press Ctrl+Alt+Space | Type a request from anywhere |
 | Say "Hey Blood Drive" | Talk hands free, if you turn it on in the settings. You can go on in one breath: "Hey Blood Drive, open my notes" |
 | Keep talking | Go on without the phrase. After a hands-free request the drop keeps a red ring, and you can add to the job, change it or ask for the next thing, even while it works or speaks |
 | Say "Scroll down", "Go back", "New tab", "Zoom in", "Volume up" or "Open Spotify" | Do it at once, without the assistant. See [Instant commands](#instant-commands) |
@@ -38,15 +39,18 @@ These run on your PC. Say only the command, with "please" or "a bit" if you like
 | New tab, next tab, previous tab, reopen the tab | Browsers |
 | Go to the top, go to the bottom | Browsers |
 | Zoom in, zoom out, reset the zoom | Browsers |
-| Volume up, volume down | Everywhere |
+| Volume up, volume down, mute, unmute | Everywhere |
+| Play, pause, next track, previous track | Everywhere |
+| Minimize, maximize, switch window | Everywhere |
 | Open, and the exact name of an app in the Start menu | Everywhere |
 
 When a command does not fit the window in front, the assistant gets it instead.
 
 ## Settings
 
-- **Assistant and model.** Pick any assistant that is installed and signed in. The list of models comes from the assistant
-  itself, so it shows what your login can use, with each model's name and id.
+- **Assistant and model.** Pick any installed assistant (`Claude`, `Antigravity`, `OpenCode`) or **Local** for any OpenAI-compatible server (Ollama, llama.cpp, vLLM, LM Studio) with 1-click server presets, a custom URL, and an optional API key. Enable **Smaller screenshots (1024 px)** for faster local and cloud turns.
+- **Push-to-talk key, microphone, and GPU speech.** Pick the push-to-talk key (`Right Ctrl`, `Right Alt`, `F8`, `F9`, or `Pause`), select a specific Windows microphone, customize the wake phrase, or enable Vulkan GPU acceleration for speech recognition.
+- **Safety mode.** Switch between `Look only`, `Guarded`, and `Strict` directly on the Privacy page.
 - **Start with Windows.** Starts hidden in the tray at sign-in. This adds one entry for your user under the registry's `Run` key.
 - **Let clicks pass through the drop.** Clicks on the drop and its bubble go to the app behind them. Use the tray icon for the menu.
 - **Drop position.** Appears after you drag the drop. Reset puts it back at the top middle.
@@ -75,6 +79,7 @@ Settings, memory, the activity log and the voice are in `%LOCALAPPDATA%\Blood Dr
 |---|---|
 | Claude | Only Blood Drive's tools |
 | OpenCode | Only Blood Drive's tools. Its own tools are turned off for these sessions |
+| Local | Direct MCP bridge to Blood Drive's tools over any OpenAI-compatible `/v1` server (Ollama, llama.cpp, vLLM, LM Studio). On localhost, nothing leaves this PC |
 | Antigravity | Blood Drive's tools. Other requests for permission are refused |
 
 Antigravity can read files on this PC without asking, and it has no setting that turns this off. Blood Drive cancels its turn

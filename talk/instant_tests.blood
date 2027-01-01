@@ -16,6 +16,13 @@ test "short commands run without the assistant" {
     assert run_of("Open a new tab.") == "new-tab"
     assert run_of("Zoom in, please.") == "zoom-in"
     assert run_of("Turn it down a bit") == "volume-down"
+    assert run_of("Mute, please.") == "volume-mute"
+    assert run_of("Pause playback") == "media-play"
+    assert run_of("Next song") == "media-next"
+    assert run_of("Previous track") == "media-prev"
+    assert run_of("Minimize window") == "minimize"
+    assert run_of("Maximize") == "maximize"
+    assert run_of("Switch window") == "switch-window"
 }
 
 test "anything longer goes to the assistant" {

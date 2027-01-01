@@ -33,3 +33,19 @@ test "small colour shifts are not a change, and a new picture is" {
     assert changed_share(a, solid(400, 200)) == 1000
     assert changed_share(a, solid(396, 100)) == 1000
 }
+
+test "downscale_rgba averages pixel blocks accurately" {
+    let src: Vec<u8> = [
+        10, 20, 30, 255, 30, 40, 50, 255, 100, 100, 100, 255, 200, 200, 200, 255,
+        10, 20, 30, 255, 30, 40, 50, 255, 100, 100, 100, 255, 200, 200, 200, 255,
+    ]
+    let out: Vec<u8> = downscale_rgba(src.view_of(), 4, 2, 2, 1)
+    assert out.len() == 8
+    assert out[0] == 20 && out[1] == 30 && out[2] == 40 && out[3] == 255
+    assert out[4] == 150 && out[5] == 150 && out[6] == 150 && out[7] == 255
+}
+
+test "fit_with respects compact screenshot edge limits" {
+    let compact: Size = fit_with(Size { w: 3840, h: 2160 }, 1024, 650_000)
+    assert compact.w == 1024 && compact.h == 576
+}

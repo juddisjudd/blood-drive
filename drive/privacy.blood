@@ -5,6 +5,14 @@ pub struct Care {
     /// Parts of the desktop that are painted black and cannot be used.
     pub hidden: Vec<Rect> = []
     pub log: bool = false
+    /// Safety mode chosen in the app settings, if set.
+    pub mode: Option<Mode> = .None
+    /// Maximum screenshot edge in pixels.
+    pub max_edge: u64 = MAX_EDGE
+}
+
+pub fn Care.max_pixels(c: Care) -> u64 {
+    if c.max_edge <= 1024 { 650_000 } else { MAX_PIXELS }
 }
 
 @derive(std.Json)
@@ -13,6 +21,10 @@ priv struct SavedCare {
     pub private_areas: Option<Vec<Vec<i64>>> = .None
     @std.Json(omit_empty: true)
     pub activity_log: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub mode: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub max_edge: Option<u64> = .None
 }
 
 priv const LARGEST_LOG: u64 = 1_000_000
@@ -20,7 +32,15 @@ priv const LONGEST_LINE: u64 = 300
 
 pub fn parse_care(text: str) -> Care fails { Failed } {
     let saved: SavedCare = std.json.decode<SavedCare>(text) catch { _ => fail Failed { why: "the settings cannot be read, so Blood Drive does not know which parts of the screen are private. Open its settings and change one" } }
-    let c = Care { log: saved.activity_log ?? false }
+    let mode: Option<Mode> = match saved.mode {
+        .Some(m) => Mode.parse(m),
+        .None => .None,
+    }
+    let edge: u64 = match saved.max_edge {
+        .Some(e) => std.num.clamp(e, 640, MAX_EDGE),
+        .None => MAX_EDGE,
+    }
+    let c = Care { log: saved.activity_log ?? false, mode, max_edge: edge }
     for a in saved.private_areas ?? [] {
         if a.len() != 4 { fail Failed { why: "a private area in the settings is damaged" } }
         for side in a { if side < -1_000_000 || side > 1_000_000 { fail Failed { why: "a private area in the settings is damaged" } } }

@@ -1,0 +1,612 @@
+namespace blood_talk
+
+pub const DEFAULT_LOCAL_URL: str = "http://127.0.0.1:11434/v1"
+priv const MAX_TOOL_ROUNDS: u64 = 16
+priv const KEEP_IMAGES: u64 = 2
+priv const MAX_HISTORY: u64 = 24
+
+pub struct LocalPreset {
+    pub name: str
+    pub url: str
+}
+
+pub fn local_presets() -> [LocalPreset; 4] {
+    [
+        LocalPreset { name: "Ollama", url: "http://127.0.0.1:11434/v1" },
+        LocalPreset { name: "llama.cpp", url: "http://127.0.0.1:8080/v1" },
+        LocalPreset { name: "vLLM", url: "http://127.0.0.1:8000/v1" },
+        LocalPreset { name: "LM Studio", url: "http://127.0.0.1:1234/v1" },
+    ]
+}
+
+pub fn normalize_local_url(raw: str) -> Option<str> {
+    let url: str = raw.trim().clone()
+    if url.is_empty() || url.len() > 300 { return .None }
+    for c in std.bytes.of_str(url) {
+        if c <= 0x20 || c == '"' || c == '\'' || c == 0x7F { return .None }
+    }
+    let low: str = std.text.ascii_lower_str(url)
+    let after: u64 = if low.starts_with("http://") { 7 } else if low.starts_with("https://") { 8 } else { return .None }
+    if url.len() <= after { return .None }
+    while url.ends_with("/") && url.len() > after { url = url[0..url.len() - 1].clone() }
+    let low_trimmed: str = std.text.ascii_lower_str(url)
+    if low_trimmed.ends_with("/chat/completions") {
+        url = url[0..url.len() - "/chat/completions".len()].clone()
+    } else if low_trimmed.ends_with("/models") {
+        url = url[0..url.len() - "/models".len()].clone()
+    }
+    if url.len() <= after { return .None }
+    let rest: str = url[after..].clone()
+    if !rest.contains("/") { url.push("/v1") }
+    .Some(url)
+}
+
+pub fn is_loopback_url(raw: str) -> bool {
+    let .Some(url) = normalize_local_url(raw) else { return false }
+    let low: str = std.text.ascii_lower_str(url)
+    let after: u64 = if low.starts_with("http://") { 7 } else { 8 }
+    let tail: str = low[after..].clone()
+    let end: u64 = match (try tail.find("/")) {
+        .Ok(i) => i,
+        .Err(_) => tail.len(),
+    }
+    let host: str = tail[0..end].clone()
+    if host.starts_with("[::1]") { return host == "[::1]" || host.starts_with("[::1]:") }
+    let name_end: u64 = match (try host.find(":")) {
+        .Ok(i) => i,
+        .Err(_) => host.len(),
+    }
+    let name: str = host[0..name_end].clone()
+    name == "localhost" || name == "127.0.0.1" || name == "0.0.0.0"
+}
+
+pub fn parse_local_models(body: str) -> Vec<ModelName> {
+    let out: Vec<ModelName> = []
+    let v: std.json.Value = match (try std.json.Value.parse(body)) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let data: std.json.Value = dig(v, "data")
+    for i in 0..data.len() {
+        let .Some(m) = data.at_view(i) else { continue }
+        let id: str = word(m, "id")
+        if id.is_empty() { continue }
+        let seen: bool = false
+        for old in out { if old.id == id { seen = true } }
+        if !seen { out.push(ModelName { id: id.clone(), name: id }) }
+    }
+    if !out.is_empty() { return out }
+    let ollama: std.json.Value = dig(v, "models")
+    for i in 0..ollama.len() {
+        let .Some(m) = ollama.at_view(i) else { continue }
+        let id: str = word(m, "name")
+        if id.is_empty() { id = word(m, "model") }
+        if id.is_empty() { continue }
+        let seen: bool = false
+        for old in out { if old.id == id { seen = true } }
+        if !seen { out.push(ModelName { id: id.clone(), name: id }) }
+    }
+    out
+}
+
+pub fn mcp_tools_to_openai(tools: std.json.Value) -> str {
+    let items: str = ""
+    for i in 0..tools.len() {
+        let .Some(t) = tools.at_view(i) else { continue }
+        let name: str = word(t, "name")
+        if name.is_empty() { continue }
+        let desc: str = word(t, "description")
+        let schema: std.json.Value = dig(t, "inputSchema")
+        let params: str = if schema is .Null { "{\"type\":\"object\",\"properties\":{}}" } else { std.json.encode(schema) }
+        if !items.is_empty() { items.push(",") }
+        items.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(name)},\"description\":${std.json.encode(desc)},\"parameters\":$params}}")
+    }
+    "[$items]"
+}
+
+pub struct ToolCall {
+    pub id: str = ""
+    pub name: str = ""
+    pub args: str = ""
+}
+
+pub struct LocalMessage {
+    pub role: str
+    pub content: str = ""
+    pub image_b64: str = ""
+    pub tool_call_id: str = ""
+    pub tool_calls: Vec<ToolCall> = []
+}
+
+pub struct SseTurn {
+    pub content: str = ""
+    pub tool_calls: Vec<ToolCall> = []
+    pub error: str = ""
+    pub done: bool = false
+}
+
+priv fn ensure_call_slot(mut calls: Vec<ToolCall>, index: u64) {
+    let need: u64 = index + 1
+    if calls.len() < need {
+        calls.reserve(need - calls.len())
+        while calls.len() < need { calls.push(ToolCall {}) }
+    }
+}
+
+priv fn parse_error_message(v: std.json.Value) -> str {
+    let err: std.json.Value = dig(v, "error")
+    if err is .Null { return "" }
+    let msg: str = word(err, "message")
+    if !msg.is_empty() { return msg }
+    err.as_str() ?? "the local server returned an error"
+}
+
+pub fn SseTurn.feed(mut t: SseTurn, raw: str) -> Option<str> {
+    let line: str = raw.trim().clone()
+    if line.is_empty() || line.starts_with(":") { return .None }
+    let payload: str = if line.starts_with("data:") { line[5..].trim().clone() } else if line.starts_with("{") { line } else { return .None }
+    if payload == "[DONE]" {
+        t.done = true
+        return .None
+    }
+    let v: std.json.Value = match (try std.json.Value.parse(payload)) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let err: str = parse_error_message(v)
+    if !err.is_empty() {
+        t.error = err
+        return .None
+    }
+    let choices: std.json.Value = dig(v, "choices")
+    let .Some(first) = choices.at_view(0) else { return .None }
+    let delta: std.json.Value = dig(first, "delta")
+    let src: std.json.Value = if delta is .Null { dig(first, "message") } else { delta }
+    let out: Option<str> = .None
+    let text: str = word(src, "content")
+    if !text.is_empty() {
+        t.content.push(text)
+        out = .Some(text)
+    }
+    let calls: std.json.Value = dig(src, "tool_calls")
+    for i in 0..calls.len() {
+        let .Some(c) = calls.at_view(i) else { continue }
+        let idx: u64 = dig(c, "index").as_u64() ?? i
+        ensure_call_slot(mut t.tool_calls, idx)
+        let id: str = word(c, "id")
+        if !id.is_empty() { t.tool_calls[idx].id = id }
+        let func: std.json.Value = dig(c, "function")
+        let name: str = word(func, "name")
+        if !name.is_empty() { t.tool_calls[idx].name.push(name) }
+        let args: str = word(func, "arguments")
+        if !args.is_empty() { t.tool_calls[idx].args.push(args) }
+    }
+    out
+}
+
+pub fn prune_local_history(mut history: Vec<LocalMessage>, keep_images: u64, max_messages: u64) {
+    let seen_images: u64 = 0
+    let i: u64 = history.len()
+    while i > 0 {
+        i -= 1
+        if !history[i].image_b64.is_empty() {
+            seen_images += 1
+            if seen_images > keep_images {
+                history[i].image_b64 = ""
+                history[i].content = "[earlier screenshot omitted]"
+            }
+        }
+    }
+    if history.len() <= max_messages { return }
+    let drop_to: u64 = history.len() - max_messages
+    while drop_to < history.len() && (history[drop_to].role == "tool" || !history[drop_to].image_b64.is_empty()) {
+        drop_to += 1
+    }
+    if drop_to > 0 && drop_to < history.len() {
+        let kept: Vec<LocalMessage> = []
+        for k in drop_to..history.len() { kept.push(history[k].clone()) }
+        history = move kept
+    }
+}
+
+priv fn encode_message(m: LocalMessage) -> str {
+    if !m.image_b64.is_empty() {
+        let text: str = if m.content.is_empty() { "Latest screen capture from the tool above." } else { m.content.clone() }
+        return "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,${m.image_b64}\"}}]}"
+    }
+    if m.role == "tool" {
+        return "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(m.tool_call_id)},\"content\":${std.json.encode(m.content)}}"
+    }
+    if m.role == "assistant" && !m.tool_calls.is_empty() {
+        let calls: str = ""
+        for i in 0..m.tool_calls.len() {
+            let tc: ToolCall = m.tool_calls[i]
+            let id: str = if tc.id.is_empty() { "call_$i" } else { tc.id.clone() }
+            let args: str = if tc.args.trim().is_empty() { "{}" } else { tc.args.clone() }
+            if !calls.is_empty() { calls.push(",") }
+            calls.push("{\"id\":${std.json.encode(id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(tc.name)},\"arguments\":${std.json.encode(args)}}}")
+        }
+        let body: str = if m.content.is_empty() { "null" } else { std.json.encode(m.content) }
+        return "{\"role\":\"assistant\",\"content\":$body,\"tool_calls\":[$calls]}"
+    }
+    "{\"role\":${std.json.encode(m.role)},\"content\":${std.json.encode(m.content)}}"
+}
+
+pub fn build_chat_body(model: str, system: str, history: Vec<LocalMessage>, tools_json: str) -> str {
+    let msgs: str = "{\"role\":\"system\",\"content\":${std.json.encode(system)}}"
+    for m in history {
+        msgs.push(",")
+        msgs.push(encode_message(m))
+    }
+    let tools_part: str = if tools_json.is_empty() || tools_json == "[]" { "" } else { ",\"tools\":$tools_json,\"tool_choice\":\"auto\"" }
+    "{\"model\":${std.json.encode(model)},\"stream\":true,\"messages\":[$msgs]$tools_part}"
+}
+
+priv fn mcp_command(driver: str, home: str) -> std.sys.Command {
+    let c: std.sys.Command = std.sys.command(driver)
+    for a in ["--app", "--home", home.clone()] { std.sys.arg(mut c, a) }
+    c
+}
+
+priv struct McpBridge {
+    priv child: std.sys.IoChild
+    priv pending: std.bytes.Bytes
+    priv next_id: u64
+    pub tools_json: str
+}
+
+priv fn McpBridge.read_reply(mut m: McpBridge, wanted_id: u64, cues: std.sync.Channel<BrainCue>, mut interrupted: bool) -> Option<std.json.Value> {
+    let deadline_loops: u64 = 3_500
+    for _ in 0..deadline_loops {
+        if cues.try_recv() is .Ok(cue) {
+            if cue is .Interrupt || cue is .Quit {
+                interrupted = true
+                return .None
+            }
+        }
+        match (try m.child.read_stdout_within(mut m.pending, 20_000_000)) {
+            .Ok(n) => if n == 0 { return .None },
+            .Err(e) => if !(e.kind is .TimedOut) { return .None },
+        }
+        for line in take_lines(mut m.pending) {
+            let v: std.json.Value = match (try std.json.Value.parse(line)) {
+                .Ok(v) => v,
+                .Err(_) => continue,
+            }
+            if dig(v, "id").as_u64() == .Some(wanted_id) { return .Some(v) }
+        }
+    }
+    .None
+}
+
+priv fn McpBridge.start(driver: str, home: str, cues: std.sync.Channel<BrainCue>) -> Option<McpBridge> needs { std.sys.Process } {
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(mcp_command(driver, home), std.sys.SpawnOptions.piped())) {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    let b = McpBridge { child: move child, pending: std.bytes.Bytes.new(), next_id: 1, tools_json: "[]" }
+    let init_req: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-drive-talk\",\"version\":\"${blood_paint.VERSION}\"}}}\n"
+    let notif: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+    let list_req: str = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+    if (try b.child.write_all(std.bytes.of_str(init_req).view_of())) is .Err(_) {
+        b.child.abort()
+        return .None
+    }
+    let cut: bool = false
+    if b.read_reply(1, cues, mut cut) is .None {
+        b.child.abort()
+        return .None
+    }
+    if (try b.child.write_all(std.bytes.of_str("$notif$list_req").view_of())) is .Err(_) {
+        b.child.abort()
+        return .None
+    }
+    b.next_id = 3
+    let .Some(list_res) = b.read_reply(2, cues, mut cut) else {
+        b.child.abort()
+        return .None
+    }
+    b.tools_json = mcp_tools_to_openai(dig(dig(list_res, "result"), "tools"))
+    .Some(move b)
+}
+
+priv fn McpBridge.call_tool(mut b: McpBridge, name: str, args_json: str, cues: std.sync.Channel<BrainCue>, mut interrupted: bool) -> (str, str) {
+    let id: u64 = b.next_id
+    b.next_id += 1
+    let parsed_args: str = match (try std.json.Value.parse(args_json)) {
+        .Ok(v) => std.json.encode(v),
+        .Err(_) => "{}",
+    }
+    let req: str = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(name)},\"arguments\":$parsed_args}}\n"
+    if (try b.child.write_all(std.bytes.of_str(req).view_of())) is .Err(_) {
+        return ("the Blood Drive tool server stopped", "")
+    }
+    let .Some(reply) = b.read_reply(id, cues, mut interrupted) else {
+        return (if interrupted { "stopped" } else { "the Blood Drive tool timed out" }, "")
+    }
+    let err: str = word(dig(reply, "error"), "message")
+    if !err.is_empty() { return (err, "") }
+    let content: std.json.Value = dig(dig(reply, "result"), "content")
+    let text: str = ""
+    let image_b64: str = ""
+    for i in 0..content.len() {
+        let .Some(part) = content.at_view(i) else { continue }
+        match word(part, "type") {
+            "text" => {
+                if !text.is_empty() { text.push("\n") }
+                text.push(word(part, "text"))
+            }
+            "image" => {
+                let data: str = word(part, "data")
+                if !data.is_empty() { image_b64 = data }
+            }
+            _ => (),
+        }
+    }
+    if text.is_empty() { text = "ok" }
+    (text, image_b64)
+}
+
+priv fn McpBridge.close(move b: McpBridge) needs { std.sys.Process } { b.child.abort() }
+
+/// Writes a temporary curl header config so API keys never appear on the command line.
+priv fn write_auth_config(path: str, key: str) -> bool needs { std.sys.Fs } {
+    if key.trim().is_empty() { return false }
+    let clean: str = key.trim().replace("\r", "").replace("\n", "").replace("\"", "")
+    let content: str = "header = \"Authorization: Bearer $clean\"\n"
+    (try std.sys.Fs.write_atomic(path, std.bytes.of_str(content).view_of())) is .Ok(_)
+}
+
+pub fn fetch_local_models(tools: str, folder: str, raw_url: str, key: str) -> Result<Vec<ModelName>, str> needs { std.sys.Process, std.sys.Fs } {
+    let .Some(base) = normalize_local_url(raw_url) else { return .Err("Invalid local server URL. Use http://127.0.0.1:11434/v1") }
+    let cfg: str = "$folder\\local_auth.cfg"
+    let has_auth: bool = write_auth_config(cfg, key)
+    defer { if has_auth { let _ = try std.sys.Fs.remove(cfg) } }
+    let c: std.sys.Command = std.sys.command("$tools\\curl.exe")
+    for a in ["-sS", "--connect-timeout", "3", "--max-time", "8", "-H", "Accept: application/json"] { std.sys.arg(mut c, a) }
+    if has_auth {
+        std.sys.arg(mut c, "-K")
+        std.sys.arg(mut c, cfg)
+    }
+    std.sys.arg(mut c, "$base/models")
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(c)
+    match ran {
+        .Some(o) => {
+            if !(o.status is .Code(0)) { return .Err("Could not reach $base. Start Ollama, llama-server, vLLM or LM Studio") }
+            .Ok(parse_local_models(o.stdout))
+        }
+        .None => .Err("Could not reach $base"),
+    }
+}
+
+priv fn stream_completion(
+    l: Launch, base: str, key: str, body: str, cues: std.sync.Channel<BrainCue>, news: std.sync.Channel<News>, mut mind: Mind, mut next_action: Option<Next>,
+) -> (SseTurn, bool) needs { std.sys.Process, std.sys.Fs } {
+    let turn = SseTurn {}
+    let req_path: str = "${l.folder}\\local_req.json"
+    let cfg_path: str = "${l.folder}\\local_auth.cfg"
+    if (try std.sys.Fs.write_atomic(req_path, std.bytes.of_str(body).view_of())) is .Err(_) {
+        turn.error = "Could not write the request body"
+        return (turn, false)
+    }
+    defer { let _ = try std.sys.Fs.remove(req_path) }
+    let has_auth: bool = write_auth_config(cfg_path, key)
+    defer { if has_auth { let _ = try std.sys.Fs.remove(cfg_path) } }
+    let c: std.sys.Command = std.sys.command("${l.tools}\\curl.exe")
+    for a in [
+        "-sS", "-N", "--no-buffer", "--connect-timeout", "10", "--max-time", "300",
+        "-H", "Content-Type: application/json", "--data-binary", "@$req_path",
+    ] { std.sys.arg(mut c, a) }
+    if has_auth {
+        std.sys.arg(mut c, "-K")
+        std.sys.arg(mut c, cfg_path)
+    }
+    std.sys.arg(mut c, "$base/chat/completions")
+    let child: std.sys.IoChild = match (try std.sys.spawn_io(c, std.sys.SpawnOptions.piped())) {
+        .Ok(ch) => ch,
+        .Err(_) => {
+            turn.error = "Could not start curl to reach $base"
+            return (turn, false)
+        }
+    }
+    defer child.abort()
+    let pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    let interrupted: bool = false
+    loop {
+        while cues.try_recv() is .Ok(cue) {
+            match move cue {
+                .Interrupt => {
+                    interrupted = true
+                    break
+                }
+                .Quit => {
+                    next_action = .Some(.Quit)
+                    interrupted = true
+                    break
+                }
+                .Use { assistant, model, local_url, local_key } => {
+                    next_action = .Some(.Changed { assistant, model, local_url, local_key })
+                    interrupted = true
+                    break
+                }
+                .Did { what } => mind.did_this(what),
+                .Remember { on } => mind.remember = on,
+                .Forget { id } => {
+                    mind.drop_note(id)
+                    mind.save(l, news)
+                }
+                .ForgetAll => {
+                    mind.wipe()
+                    mind.save(l, news)
+                    next_action = .Some(.Changed { assistant: .Local, model: "", local_url: base.clone(), local_key: key.clone() })
+                    interrupted = true
+                    break
+                }
+                .Ask { .. } | .Check => (),
+            }
+        }
+        if interrupted { break }
+        match (try child.read_stdout_within(mut pending, 20_000_000)) {
+            .Ok(n) => {
+                for line in take_lines(mut pending) {
+                    if turn.feed(line) is .Some(delta) {
+                        let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Reply { text: delta })
+                        if changed { mind.save(l, news) }
+                        for x in move shown { let _ = news.try_send(move x) }
+                    }
+                }
+                if n == 0 {
+                    let tail: str = std.text.from_utf8_lossy(pending.view_of().to_vec())
+                    if !tail.trim().is_empty() {
+                        if turn.feed(tail) is .Some(delta) {
+                            let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Reply { text: delta })
+                            if changed { mind.save(l, news) }
+                            for x in move shown { let _ = news.try_send(move x) }
+                        }
+                    }
+                    break
+                }
+            }
+            .Err(e) => if !(e.kind is .TimedOut) { break },
+        }
+    }
+    (turn, interrupted)
+}
+
+/// Runs a full Local OpenAI-compatible conversation with direct MCP tool execution.
+pub fn converse_local(
+    cues: std.sync.Channel<BrainCue>, news: std.sync.Channel<News>, l: Launch, model: str, local_url: str, local_key: str, mut waiting: Vec<(str, str)>, mut mind: Mind,
+) -> Next needs { std.sys.Process, std.sys.Fs } {
+    let .Some(base) = normalize_local_url(local_url) else {
+        let _ = news.try_send(.Trouble { why: "Invalid local server URL. Open settings to fix it" })
+        return .Restart
+    }
+    let active_model: str = model.clone()
+    match fetch_local_models(l.tools, l.folder, base, local_key) {
+        .Ok(models) => {
+            if active_model.is_empty() && !models.is_empty() { active_model = models[0].id.clone() }
+            let _ = news.try_send(.Models { assistant: .Local, models: move models, current: active_model.clone() })
+        }
+        .Err(why) => {
+            let _ = news.try_send(.Models { assistant: .Local, models: [], current: active_model.clone() })
+            let _ = news.try_send(.Trouble { why })
+        }
+    }
+    let .Some(bridge) = McpBridge.start(l.driver, l.home, cues) else {
+        let _ = news.try_send(.Trouble { why: "Blood Drive's tool server did not start" })
+        return .Restart
+    }
+    defer bridge.close()
+    let history: Vec<LocalMessage> = []
+    let first: bool = true
+    loop {
+        let next_req: Option<(str, str, bool)> = .None
+        if !waiting.is_empty() {
+            next_req = .Some((waiting[0].0.clone(), waiting[0].1.clone(), false))
+            let rest: Vec<(str, str)> = []
+            for i in 1..waiting.len() { rest.push(waiting[i].clone()) }
+            waiting = move rest
+        } else {
+            match cues.recv() catch { std.sync.ChannelClosed { .. } => return .Quit } {
+                .Ask { text, manner } => next_req = .Some(("${manner.note()}$text", text, false)),
+                .Check => next_req = .Some((CHECK.clone(), "", true)),
+                .Did { what } => mind.did_this(what),
+                .Remember { on } => mind.remember = on,
+                .Forget { id } => {
+                    mind.drop_note(id)
+                    mind.save(l, news)
+                }
+                .ForgetAll => {
+                    mind.wipe()
+                    mind.save(l, news)
+                    history.clear()
+                    first = true
+                }
+                .Interrupt => (),
+                .Use { assistant, model: m, local_url: u, local_key: k } => return .Changed { assistant, model: m, local_url: u, local_key: k },
+                .Quit => return .Quit,
+            }
+        }
+        let .Some((whole, asked, is_check)) = move next_req else { continue }
+        if active_model.is_empty() {
+            match fetch_local_models(l.tools, l.folder, base, local_key) {
+                .Ok(models) => {
+                    if !models.is_empty() { active_model = models[0].id.clone() }
+                    let _ = news.try_send(.Models { assistant: .Local, models: move models, current: active_model.clone() })
+                }
+                .Err(why) => {
+                    let _ = news.try_send(.Trouble { why })
+                    continue
+                }
+            }
+        }
+        if active_model.is_empty() {
+            let _ = news.try_send(.Trouble { why: "No models found at $base. Load a model and try again" })
+            continue
+        }
+        let framed: str = mind.frame(.Local, first, whole)
+        first = false
+        if is_check { mind.begin_check() } else { mind.begin(whole, asked) }
+        history.push(LocalMessage { role: "user", content: framed })
+        prune_local_history(mut history, KEEP_IMAGES, MAX_HISTORY)
+        let round: u64 = 0
+        let finished: bool = false
+        while round < MAX_TOOL_ROUNDS {
+            round += 1
+            let next_action: Option<Next> = .None
+            let body: str = build_chat_body(active_model, PROMPT, history, bridge.tools_json)
+            let (turn, interrupted) = stream_completion(l, base, local_key, body, cues, news, mut mind, mut next_action)
+            if move next_action is .Some(act) { return act }
+            if interrupted {
+                let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Done)
+                if changed { mind.save(l, news) }
+                for x in move shown { let _ = news.try_send(move x) }
+                finished = true
+                break
+            }
+            if !turn.error.is_empty() {
+                let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Trouble { why: turn.error })
+                if changed { mind.save(l, news) }
+                for x in move shown { let _ = news.try_send(move x) }
+                finished = true
+                break
+            }
+            if turn.tool_calls.is_empty() {
+                if !turn.content.is_empty() { history.push(LocalMessage { role: "assistant", content: turn.content }) }
+                let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Done)
+                if changed { mind.save(l, news) }
+                for x in move shown { let _ = news.try_send(move x) }
+                finished = true
+                break
+            }
+            history.push(LocalMessage { role: "assistant", content: turn.content, tool_calls: turn.tool_calls.clone() })
+            let tool_cut: bool = false
+            for i in 0..turn.tool_calls.len() {
+                let tc: ToolCall = turn.tool_calls[i]
+                let call_id: str = if tc.id.is_empty() { "call_$i" } else { tc.id.clone() }
+                let (doing_shown, doing_changed): (Vec<News>, bool) = mind.hear(.Local, .Doing { what: doing("mcp__blood-drive__${tc.name}") })
+                if doing_changed { mind.save(l, news) }
+                for x in move doing_shown { let _ = news.try_send(move x) }
+                let (result_text, img_b64) = bridge.call_tool(tc.name, tc.args, cues, mut tool_cut)
+                history.push(LocalMessage { role: "tool", tool_call_id: call_id, content: result_text })
+                if !img_b64.is_empty() {
+                    history.push(LocalMessage { role: "user", content: "Latest screen capture from ${tc.name}.", image_b64: img_b64 })
+                }
+                if tool_cut { break }
+            }
+            prune_local_history(mut history, KEEP_IMAGES, MAX_HISTORY)
+            if tool_cut {
+                let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Done)
+                if changed { mind.save(l, news) }
+                for x in move shown { let _ = news.try_send(move x) }
+                finished = true
+                break
+            }
+        }
+        if !finished {
+            let (shown, changed): (Vec<News>, bool) = mind.hear(.Local, .Trouble { why: "The local model took too many steps and was stopped" })
+            if changed { mind.save(l, news) }
+            for x in move shown { let _ = news.try_send(move x) }
+        }
+    }
+}

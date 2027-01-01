@@ -74,6 +74,8 @@ pub struct Bar {
     pub aside: str = ""
     /// A look that the person interrupted is repeated at this time.
     pub check_again: u64 = 0
+    /// Until when the Copy button shows "Copied".
+    pub copied_until: u64 = 0
 }
 
 priv const CHECK_LATER_MS: u64 = 5_000
@@ -117,6 +119,10 @@ pub enum Wish {
     AutoUpdate
     Open { url: str }
     UseWake
+    /// Switches the active microphone device.
+    UseMic
+    /// Copies text to the Windows clipboard.
+    Copy { text: str }
     /// Keeps the microphone open for a conversation, or stops doing so.
     Chat { on: bool }
     Teach
@@ -130,6 +136,7 @@ pub enum Msg {
     Press
     Menu
     Dismiss
+    Copy
     Type
     Edit { change: ui.FieldChange }
     Send
@@ -402,6 +409,10 @@ pub fn Bar.take(mut b: Bar, move m: Msg, mut out: Vec<Wish>) {
             b.clear_words()
             out.push(.Hush)
         },
+        .Copy => if !b.reply.is_empty() {
+            b.copied_until = b.now + 1_500
+            out.push(.Copy { text: b.reply.clone() })
+        },
         .Type => if b.typing { b.leave_typing(mut out) } else {
             b.drop_listening(mut out)
             b.typing = true
@@ -551,7 +562,13 @@ pub fn Bar.learn(mut b: Bar, move n: News, mut out: Vec<Wish>) {
         }
         .Tray { act } => match act {
             .Toggle => if b.hidden { b.hidden = false } else if b.visiting { b.visiting = false } else { b.hide(mut out) },
-            .Show => b.hidden = false,
+            .Show => if b.hidden {
+                b.hidden = false
+                b.hint_until = b.now + HINT_MS
+            } else {
+                b.panel.open = true
+                out.push(.RaiseSettings)
+            },
             .Type { from } => if !b.typing {
                 b.typing_from = from
                 if b.hidden { b.visiting = true }
@@ -589,7 +606,7 @@ pub fn Bar.headline(b: Bar) -> str {
         .Listening => if b.question.is_empty() { "Listening…" } else { b.question.clone() },
         .Hearing => b.question.clone(),
         .Thinking => if !b.doing.is_empty() { b.doing.clone() } else if b.reply.is_empty() || not_for_me(b.reply) { "Thinking…" } else { b.reply.clone() },
-        .Idle => if b.reply.is_empty() { "Hold Right Ctrl and talk" } else { b.reply.clone() },
+        .Idle => if b.reply.is_empty() { "Hold ${ptt_key_info(b.settings.ptt_key).name} and talk" } else { b.reply.clone() },
     }
 }
 

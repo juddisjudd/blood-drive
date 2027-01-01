@@ -32,6 +32,13 @@ pub fn quick_named(name: str) -> Option<Quick> {
         "zoom-reset" => keys("ctrl+0", 1, .Browser),
         "volume-up" => keys("volumeup", 4, .Nowhere),
         "volume-down" => keys("volumedown", 4, .Nowhere),
+        "volume-mute" => keys("volumemute", 1, .Nowhere),
+        "media-play" => keys("mediaplay", 1, .Nowhere),
+        "media-next" => keys("medianext", 1, .Nowhere),
+        "media-prev" => keys("mediaprev", 1, .Nowhere),
+        "minimize" => keys("win+down", 2, .Nowhere),
+        "maximize" => keys("win+up", 1, .Nowhere),
+        "switch-window" => keys("alt+tab", 1, .Nowhere),
         _ => .None,
     }
 }

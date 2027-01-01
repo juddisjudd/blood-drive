@@ -15,7 +15,7 @@
 </div>
 
 Blood Drive is a desktop assistant for Windows. Say what you want, and it looks at your screen, clicks and types for you.
-It runs on Claude Code, Antigravity or OpenCode, through the login you already have.
+It runs on Claude Code, Antigravity, OpenCode, or a local OpenAI-compatible server (Ollama, llama.cpp, vLLM, LM Studio).
 
 - **Just keep talking.** Say "Hey Blood Drive" once, then add to the job, change it, or say "undo that".
 - **Quick things are instant.** "Scroll down", "go back" and "open Spotify" run on your PC, without the AI.
@@ -33,7 +33,7 @@ It runs on Claude Code, Antigravity or OpenCode, through the login you already h
 
 ## Install
 
-You need 64-bit Windows and one of [Claude Code](https://claude.com/claude-code), Antigravity or [OpenCode](https://opencode.ai), signed in.
+You need 64-bit Windows and either a local model server (Ollama, llama.cpp, vLLM, LM Studio) or one of [Claude Code](https://claude.com/claude-code), Antigravity or [OpenCode](https://opencode.ai), signed in.
 
 1. Download `blood-drive-windows-x64.zip` from the [latest release](https://github.com/juddisjudd/blood-drive/releases/latest) and unpack it.
 2. Run `get-speech.cmd` once. It downloads the speech recognizer, about 730 MB.
@@ -45,7 +45,8 @@ Windows may warn about an unknown publisher, because the programs are not signed
 
 | Do this | To |
 |---|---|
-| Hold **right Ctrl** | Talk. Let go to send |
+| Hold **right Ctrl** (configurable) | Talk. Let go to send |
+| Press **Ctrl+Alt+Space** | Type a request from anywhere |
 | Say **"Hey Blood Drive"** | Start a hands-free conversation. Turn this on in the settings |
 | Say **"Stop"** or **"That's all"** | Stop the job, or end the conversation |
 | Click the red drop | Talk hands free. Click again to send, or to stop a job |

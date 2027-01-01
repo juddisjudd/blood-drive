@@ -1,15 +1,16 @@
 namespace blood_talk
 
 @derive(Copy, Eq, Show)
-pub enum Assistant { Claude, Antigravity, OpenCode }
+pub enum Assistant { Claude, Antigravity, OpenCode, Local }
 
-pub fn assistants() -> [Assistant; 3] { [.Claude, .Antigravity, .OpenCode] }
+pub fn assistants() -> [Assistant; 4] { [.Claude, .Antigravity, .OpenCode, .Local] }
 
 pub fn Assistant.name(a: Assistant) -> str {
     match a {
         .Claude => "Claude",
         .Antigravity => "Antigravity",
         .OpenCode => "OpenCode",
+        .Local => "Local",
     }
 }
 
@@ -18,6 +19,7 @@ pub fn Assistant.program(a: Assistant) -> str {
         .Claude => "claude",
         .Antigravity => "agy",
         .OpenCode => "opencode",
+        .Local => "",
     }
 }
 
@@ -27,13 +29,53 @@ pub fn Assistant.note(a: Assistant) -> str {
         .Claude => "Your requests and pictures of your screen go to Anthropic.",
         .Antigravity => "Your requests and pictures of your screen go to Google. Antigravity can also read files on this PC. Blood Drive stops it when it tries.",
         .OpenCode => "Your requests and pictures of your screen go to the model's provider.",
+        .Local => "Requests and pictures of your screen go only to the OpenAI-compatible server below (Ollama, llama.cpp, vLLM, LM Studio).",
     }
+}
+
+pub struct PttKey {
+    pub id: str
+    pub name: str
+    pub vk: i32
+}
+
+pub fn ptt_keys() -> [PttKey; 5] {
+    [
+        PttKey { id: "rctrl", name: "Right Ctrl", vk: 0xA3 },
+        PttKey { id: "ralt", name: "Right Alt", vk: 0xA5 },
+        PttKey { id: "f8", name: "F8", vk: 0x77 },
+        PttKey { id: "f9", name: "F9", vk: 0x78 },
+        PttKey { id: "pause", name: "Pause", vk: 0x13 },
+    ]
+}
+
+pub fn ptt_key_info(id: str) -> PttKey {
+    for k in ptt_keys() {
+        if k.id == id { return k.clone() }
+    }
+    ptt_keys()[0].clone()
 }
 
 pub struct Settings {
     pub assistant: Assistant = .Claude
     /// The chosen model of each assistant, in the order of `assistants`. Empty means its default.
-    pub models: Vec<str> = ["sonnet", "", ""]
+    pub models: Vec<str> = ["sonnet", "", "", ""]
+    /// OpenAI-compatible endpoint for Local mode (Ollama, llama.cpp, vLLM, LM Studio).
+    pub local_url: str = "http://127.0.0.1:11434/v1"
+    /// Optional Bearer token for the local or self-hosted endpoint.
+    pub local_key: str = ""
+    /// Safety mode shared with blood-drive.exe: look, guarded, or strict.
+    pub safety_mode: str = "guarded"
+    /// Sends smaller screenshots (1024 px max edge) for faster local and cloud turns.
+    pub compact_screenshots: bool = false
+    /// Uses Vulkan GPU acceleration for speech recognition when available.
+    pub speech_gpu: bool = false
+    /// Push-to-talk key id from `ptt_keys`.
+    pub ptt_key: str = "rctrl"
+    /// Microphone device name, or empty for the Windows default.
+    pub mic_device: str = ""
+    /// Custom hands-free wake phrase.
+    pub wake_phrase: str = "Hey Blood Drive"
     pub aloud: bool = true
     pub natural: bool = false
     pub speaker: str = "Harper"
@@ -65,6 +107,7 @@ pub fn Assistant.index(a: Assistant) -> u64 {
         .Claude => 0,
         .Antigravity => 1,
         .OpenCode => 2,
+        .Local => 3,
     }
 }
 
@@ -85,7 +128,8 @@ pub fn Settings.to_text(s: Settings) -> str {
         if !areas.is_empty() { areas.push(", ") }
         areas.push("[${a.left}, ${a.top}, ${a.right}, ${a.bottom}]")
     }
-    "{\n  \"assistant\": ${std.json.encode(s.assistant.name())},\n  \"models\": [$models],\n  \"aloud\": ${s.aloud},\n  \"natural\": ${s.natural},\n  \"speaker\": ${std.json.encode(s.speaker)},\n  \"pace\": ${s.pace},\n  $spot\"through\": ${s.through},\n  \"updates\": ${s.updates},\n  \"wake\": ${s.wake},\n  \"follow\": ${s.follow},\n  \"remember\": ${s.remember},\n  \"private_areas\": [$areas],\n  \"activity_log\": ${s.log},\n  \"wake_spellings\": [$heard],\n  \"wake_level\": ${(s.habit.level * 100_000.0).to_i64()}\n}\n"
+    let max_edge: u64 = if s.compact_screenshots { 1024 } else { 1568 }
+    "{\n  \"assistant\": ${std.json.encode(s.assistant.name())},\n  \"models\": [$models],\n  \"local_url\": ${std.json.encode(s.local_url)},\n  \"local_key\": ${std.json.encode(s.local_key)},\n  \"mode\": ${std.json.encode(s.safety_mode)},\n  \"max_edge\": $max_edge,\n  \"speech_gpu\": ${s.speech_gpu},\n  \"ptt_key\": ${std.json.encode(s.ptt_key)},\n  \"mic_device\": ${std.json.encode(s.mic_device)},\n  \"wake_phrase\": ${std.json.encode(s.wake_phrase)},\n  \"aloud\": ${s.aloud},\n  \"natural\": ${s.natural},\n  \"speaker\": ${std.json.encode(s.speaker)},\n  \"pace\": ${s.pace},\n  $spot\"through\": ${s.through},\n  \"updates\": ${s.updates},\n  \"wake\": ${s.wake},\n  \"follow\": ${s.follow},\n  \"remember\": ${s.remember},\n  \"private_areas\": [$areas],\n  \"activity_log\": ${s.log},\n  \"wake_spellings\": [$heard],\n  \"wake_level\": ${(s.habit.level * 100_000.0).to_i64()}\n}\n"
 }
 
 /// Reads saved settings. Anything missing or wrong keeps its default.
@@ -99,15 +143,28 @@ pub fn read_settings(text: str) -> Settings {
         if a.name() == word(v, "assistant") { s.assistant = a }
     }
     let models: std.json.Value = dig(v, "models")
-    if models.len() == 3 {
-        for i in 0..3 {
+    if models.len() == 3 || models.len() == 4 {
+        for i in 0..models.len() {
             if models.at_view(i) is .Some(m) && m.as_str() is .Some(name) { s.models[i] = name }
         }
     }
+    let url: str = word(v, "local_url")
+    if normalize_local_url(url) is .Some(clean) { s.local_url = clean }
+    s.local_key = word(v, "local_key")
+    let mode: str = word(v, "mode")
+    if mode == "look" || mode == "guarded" || mode == "strict" { s.safety_mode = mode }
+    if dig(v, "max_edge").as_i64() is .Some(edge) { s.compact_screenshots = edge <= 1024 }
+    s.speech_gpu = dig(v, "speech_gpu").as_bool() ?? s.speech_gpu
+    let ptt: str = word(v, "ptt_key")
+    for k in ptt_keys() { if k.id == ptt { s.ptt_key = k.id.clone() } }
+    s.mic_device = word(v, "mic_device")
+    let phrase: str = word(v, "wake_phrase").trim().clone()
+    if phrase.len() >= 4 && phrase.len() <= 40 { s.wake_phrase = phrase }
+    s.habit.phrase = s.wake_phrase.clone()
     s.aloud = dig(v, "aloud").as_bool() ?? s.aloud
     let heard: std.json.Value = dig(v, "wake_spellings")
     for i in 0..std.num.min(heard.len(), LESSONS) {
-        if heard.at_view(i) is .Some(h) && h.as_str() is .Some(text) && text.len() >= 8 { s.habit.heard.push(text) }
+        if heard.at_view(i) is .Some(h) && h.as_str() is .Some(spelling) && spelling.len() >= 4 { s.habit.heard.push(spelling) }
     }
     s.habit.level = std.num.clamp(dig(v, "wake_level").as_i64() ?? 0, 0, 100_000).to_f32() / 100_000.0
     s.updates = dig(v, "updates").as_bool() ?? s.updates

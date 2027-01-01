@@ -132,3 +132,11 @@ test "turning the wake phrase on starts the setup once" {
     b.change(.Wake, mut out)
     assert b.settings.wake && b.panel.lesson is .None
 }
+
+test "a custom wake phrase wakes and strips cleanly" {
+    let h = Habit { phrase: "Hey Atlas" }
+    assert after_wake("Hey Atlas, open mail", h) == .Some("open mail")
+    assert after_wake("Hey Blood Drive, open mail", h) is .None
+    assert h.learn("Hey Alice", 0.08)
+    assert after_wake("Hey Alice, check weather", h) == .Some("check weather")
+}
