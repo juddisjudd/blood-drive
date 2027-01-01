@@ -1,7 +1,7 @@
 /// Blood Drive: lets an MCP client such as Claude Code see and use a Windows desktop.
 Package {
     name: "blood_drive"
-    version: "0.0.4"
+    version: "0.0.5"
     entry: "blood_drive.main"
     deps: [
         Dep { name: "mcp", source: .Blood }
