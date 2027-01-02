@@ -3,6 +3,12 @@ Package {
     name: "blood_drive"
     version: "0.0.5"
     entry: "blood_drive.main"
+    windows: Windows {
+        icon: "blood-drive.ico"
+        product: "Blood Drive"
+        description: "Blood Drive desktop automation server"
+        copyright: "MIT License"
+    }
     deps: [
         Dep { name: "mcp", source: .Blood }
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }

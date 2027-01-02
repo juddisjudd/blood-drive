@@ -33,4 +33,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          gh release create "$TAG" dist/blood-drive-windows-x64.zip dist/SHA256SUMS.txt --verify-tag --title "Blood Drive ${TAG#v}" --notes-file dist/notes.md
+          gh release create "$TAG" dist/blood-drive-setup-x64.exe dist/blood-drive-windows-x64.zip dist/SHA256SUMS.txt --verify-tag --title "Blood Drive ${TAG#v}" --notes-file dist/notes.md

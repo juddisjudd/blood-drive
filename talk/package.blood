@@ -1,6 +1,13 @@
 Package {
     name: "blood_talk"
+    version: "0.0.5"
     entry: "blood_talk.main"
+    windows: Windows {
+        icon: "blood-drive.ico"
+        product: "Blood Drive"
+        description: "Blood Drive voice and desktop assistant"
+        copyright: "MIT License"
+    }
     caps: [.Env, .Fs, .Process, .Stdio, .Scheduler, .Clock]
     deps: [
         Dep { name: "blood_paint", allow_ffi: true },

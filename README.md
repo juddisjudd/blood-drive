@@ -35,9 +35,8 @@ It runs on Claude Code, Antigravity, OpenCode, or a local OpenAI-compatible serv
 
 You need 64-bit Windows and either a local model server (Ollama, llama.cpp, vLLM, LM Studio) or one of [Claude Code](https://claude.com/claude-code), Antigravity or [OpenCode](https://opencode.ai), signed in.
 
-1. Download `blood-drive-windows-x64.zip` from the [latest release](https://github.com/juddisjudd/blood-drive/releases/latest) and unpack it.
-2. Run `get-speech.cmd` once. It downloads the speech recognizer, about 730 MB.
-3. Start `blood-drive-talk.exe`.
+1. Run `blood-drive-setup-x64.exe` from the [latest release](https://github.com/juddisjudd/blood-drive/releases/latest) (or unpack the portable `blood-drive-windows-x64.zip` and run `get-speech.cmd`).
+2. Let the installer download the speech recognizer (~730 MB) and launch Blood Drive.
 
 Windows may warn about an unknown publisher, because the programs are not signed yet.
 

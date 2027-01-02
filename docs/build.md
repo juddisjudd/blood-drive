@@ -15,10 +15,10 @@ You need uv, Visual Studio's C++ tools and Clang. Run these in Git Bash:
 
 ## Make a release
 
-1. Change the version in `paint/version.blood` and `drive/package.blood`, and commit.
+1. Change the version in `paint/version.blood`, `drive/package.blood`, and `talk/package.blood`, and commit.
 2. Tag that commit with the same version, such as `v0.0.1`, and push the tag.
 
-GitHub Actions then builds, tests and packages it, and publishes the release. It stops if the tag and the version differ.
+GitHub Actions then builds, tests, packages both the Windows installer (`blood-drive-setup-x64.exe`) and portable zip (`blood-drive-windows-x64.zip`), and publishes the release. It stops if the tag and the version differ.
 
 The release notes write themselves from the commits since the last tag. Each subject becomes a heading, and each sentence under it
 a bullet. Subjects that begin with "Fix" go under Fixed. Commits that only touch docs, tests, scripts, the film or workflows are left out.

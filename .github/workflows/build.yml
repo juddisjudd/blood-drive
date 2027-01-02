@@ -57,12 +57,19 @@ jobs:
           .toolchain/bin/blood.exe test
           .toolchain/bin/blood.exe lint
 
+      - name: Ensure Inno Setup
+        run: |
+          if ! command -v iscc >/dev/null 2>&1 && [ ! -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then
+            choco install innosetup --no-progress -y
+          fi
+
       - name: Package
         run: |
-          uv run --no-project --with pefile==2024.8.26 scripts/package.py
+          uv run --no-project --with pefile==2024.8.26 scripts/package.py --require-installer
           mkdir "$RUNNER_TEMP/check"
           /c/Windows/System32/tar.exe -xf dist/blood-drive-windows-x64.zip -C "$RUNNER_TEMP/check"
           [ "$("$RUNNER_TEMP/check/blood-drive-talk.exe" version | tr -d '\r')" = "$(bash scripts/check-version.sh)" ]
+          [ -f dist/blood-drive-setup-x64.exe ]
 
       - name: Write the release notes
         if: inputs.tag
