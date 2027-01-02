@@ -1,4 +1,4 @@
 namespace blood_paint
 
 /// The one place that sets the version. A release tag must match it.
-pub const VERSION: str = "0.0.5"
+pub const VERSION: str = "0.0.6"
